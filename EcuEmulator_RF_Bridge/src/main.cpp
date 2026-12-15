@@ -1,17 +1,15 @@
 #include <Arduino.h>
+#include <Network.h>
 #include <WiFi.h>
-#include <BLEDevice.h>
-#include <BLEServer.h>
-#include <BLEUtils.h>
-#include <BLE2902.h>
+#include <NimBLEDevice.h>
 #include <U8g2lib.h>
 #include <RadioLib.h>
 
 // ============================================================================
 // 1. НАСТРОЙКИ WI-FI И UART ДЛЯ СВЯЗИ С STM32
 // ============================================================================
-const char* WIFI_STA_SSID = "YOUR_ROUTER_SSID";     // Укажи имя своего роутера
-const char* WIFI_STA_PASS = "YOUR_ROUTER_PASSWORD"; // Укажи пароль своего роутера
+const char* WIFI_STA_SSID = "TP-Link_F4B8";
+const char* WIFI_STA_PASS = "14109652";
 
 const char* WIFI_AP_SSID  = "ECU-Emulator-WiFi";    // Резервная точка доступа (IP: 192.168.4.1)
 const char* WIFI_AP_PASS  = "12345678";
@@ -45,15 +43,15 @@ SPIClass loraSpi(HSPI);
 SX1262 radio = new Module(LORA_NSS_PIN, LORA_DIO1_PIN, LORA_RST_PIN, LORA_BUSY_PIN, loraSpi);
 
 // ============================================================================
-// 3. BLE GATT ELM327 (стандартный профиль FFF0 / FFF1 / FFF2)
+// 3. BLE GATT ELM327 (стандартный профиль FFF0 / FFF1 / FFF2 на NimBLE)
 // ============================================================================
 #define ELM_SERVICE_UUID        "0000fff0-0000-1000-8000-00805f9b34fb"
 #define ELM_CHAR_NOTIFY_UUID    "0000fff1-0000-1000-8000-00805f9b34fb"
 #define ELM_CHAR_WRITE_UUID     "0000fff2-0000-1000-8000-00805f9b34fb"
 
-BLEServer*         pBleServer     = nullptr;
-BLECharacteristic* pBleNotifyChar = nullptr;
-bool               bleConnected   = false;
+NimBLEServer*         pBleServer     = nullptr;
+NimBLECharacteristic* pBleNotifyChar = nullptr;
+bool                  bleConnected   = false;
 
 // ============================================================================
 // 4. WI-FI TCP СЕРВЕРЫ И СОСТОЯНИЕ МОСТА
@@ -79,23 +77,26 @@ void IRAM_ATTR onLoraDio1() {
     loraPacketFlag = true;
 }
 
-class ElmBleServerCallbacks : public BLEServerCallbacks {
-    void onConnect(BLEServer*) override { bleConnected = true; }
-    void onDisconnect(BLEServer* s) override {
+class ElmBleServerCallbacks : public NimBLEServerCallbacks {
+    void onConnect(NimBLEServer*, NimBLEConnInfo&) override {
+        bleConnected = true;
+    }
+    void onDisconnect(NimBLEServer* s, NimBLEConnInfo&, int) override {
         bleConnected = false;
         s->getAdvertising()->start();
     }
 };
 
-class ElmBleWriteCallbacks : public BLECharacteristicCallbacks {
-    void onWrite(BLECharacteristic* pChar) override {
-        std::string rxVal = pChar->getValue();
-        if (!rxVal.empty()) {
+class ElmBleWriteCallbacks : public NimBLECharacteristicCallbacks {
+    void onWrite(NimBLECharacteristic* pChar, NimBLEConnInfo&) override {
+        NimBLEAttValue rxVal = pChar->getValue();
+        if (rxVal.length() > 0) {
             currentRoute = ActiveRoute::Elm327;
-            Serial1.write(reinterpret_cast<const uint8_t*>(rxVal.data()), rxVal.size());
+            Serial1.write(rxVal.data(), rxVal.length());
         }
     }
 };
+
 
 void updateOledDisplay() {
     u8g2.clearBuffer();
@@ -156,25 +157,24 @@ void initWiFi() {
 }
 
 void initBleElm327() {
-    BLEDevice::init("ECU-Emulator-BLE");
-    pBleServer = BLEDevice::createServer();
+    NimBLEDevice::init("ECU-Emulator-BLE");
+    pBleServer = NimBLEDevice::createServer();
     pBleServer->setCallbacks(new ElmBleServerCallbacks());
 
-    BLEService* pService = pBleServer->createService(ELM_SERVICE_UUID);
+    NimBLEService* pService = pBleServer->createService(ELM_SERVICE_UUID);
     pBleNotifyChar = pService->createCharacteristic(
         ELM_CHAR_NOTIFY_UUID,
-        BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY
+        NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY
     );
-    pBleNotifyChar->addDescriptor(new BLE2902());
 
-    BLECharacteristic* pWriteChar = pService->createCharacteristic(
+    NimBLECharacteristic* pWriteChar = pService->createCharacteristic(
         ELM_CHAR_WRITE_UUID,
-        BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR
+        NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR
     );
     pWriteChar->setCallbacks(new ElmBleWriteCallbacks());
 
     pService->start();
-    BLEAdvertising* pAdv = BLEDevice::getAdvertising();
+    NimBLEAdvertising* pAdv = NimBLEDevice::getAdvertising();
     pAdv->addServiceUUID(ELM_SERVICE_UUID);
     pAdv->start();
 }
@@ -290,7 +290,7 @@ void loop() {
     }
     // 5. Обновление OLED-дисплея каждые 500 мс
     if (millis() - lastOledMs >= 500) {
-    lastOledMs = millis();
-    updateOledDisplay();
+        lastOledMs = millis();
+        updateOledDisplay();
     }
 }
