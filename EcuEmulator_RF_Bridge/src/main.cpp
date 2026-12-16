@@ -395,6 +395,32 @@ void updateOledDisplay() {
     u8g2.sendBuffer();
 }
 
+void handleApiCmd() {
+    if (!webServer.hasArg("cmd")) {
+        webServer.send(400, "application/json", "{\"ok\":false,\"msg\":\"Missing cmd\"}");
+        return;
+    }
+
+    uint8_t cmd = static_cast<uint8_t>(strtoul(webServer.arg("cmd").c_str(), nullptr, 0));
+    uint16_t arg = webServer.hasArg("arg")
+        ? static_cast<uint16_t>(strtoul(webServer.arg("arg").c_str(), nullptr, 0))
+        : 0;
+
+    // Приостанавливаем фоновый опросник на 1 цикл, чтобы не перемешать байты
+    bgPollActive = false;
+
+    uint8_t pkt[5] = {
+        0xBB,
+        cmd,
+        static_cast<uint8_t>((arg >> 8) & 0xFF),
+        static_cast<uint8_t>(arg & 0xFF),
+        0x06
+    };
+    Serial1.write(pkt, sizeof(pkt));
+
+    webServer.send(200, "application/json", "{\"ok\":true}");
+}
+
 void initWiFiAndWeb() {
     WiFi.mode(WIFI_STA);
     WiFi.begin(WIFI_STA_SSID, WIFI_STA_PASS);
@@ -414,10 +440,11 @@ void initWiFiAndWeb() {
     studioServer.setNoDelay(true);
     elmServer.begin();
     elmServer.setNoDelay(true);
-
+    webServer.on("/api/cmd", HTTP_POST, handleApiCmd);
     webServer.on("/", handleWebRoot);
     webServer.on("/api/diag", handleApiDiag);
-        // Загрузка нового файла весов model.bin через браузер (multipart/form-data)
+
+    // Загрузка нового файла весов model.bin через браузер (multipart/form-data)
     webServer.on(
         "/api/upload_model",
         HTTP_POST,
