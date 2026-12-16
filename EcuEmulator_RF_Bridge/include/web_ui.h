@@ -153,7 +153,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     </div>
     <div id="aiAnswerBox" class="ai-answer"></div>
   </div>
-
+  <!-- Карточка OTA-обновления нейросети -->
   <div class="card">
     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
       <span style="font-weight:700; font-size:14px;">⚙️ OTA-обновление нейросети (LittleFS)</span>
@@ -163,6 +163,21 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <input type="file" id="modelFileInput" accept=".bin">
       <button type="button" onclick="uploadModel()">Загрузить model.bin по Wi-Fi</button>
       <span id="otaStatus" class="sub"></span>
+    </div>
+  </div>
+  <!-- Карточка Чёрного ящика телеметрии (в самом низу tabDiag) -->
+  <div class="card">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+      <span style="font-weight:700; font-size:14px;">💾 Чёрный ящик телеметрии (LittleFS → CSV)</span>
+      <span id="logRecBadge" class="sub" style="color:#22c55e;">● Запись активна (1 Гц)</span>
+    </div>
+    <div class="ota-row">
+      <a href="/api/telemetry.csv" download="ecu_telemetry.csv" style="text-decoration:none;">
+        <button type="button" style="background:#16a34a;">📥 Скачать CSV-лог</button>
+      </a>
+      <button type="button" id="toggleLogBtn" onclick="toggleTelemetryLog()" style="background:#334155;">⏸ Пауза записи</button>
+      <button type="button" onclick="clearTelemetryLog()" style="background:#b91c1c;">🗑️ Очистить лог</button>
+      <span id="logActionStatus" class="sub"></span>
     </div>
   </div>
 </div>
@@ -448,6 +463,24 @@ async function sendRemoteCmd(cmd, arg, label) {
   } catch (e) {
     st.textContent = '❌ Нет связи с RF-Bridge';
   }
+}
+
+async function toggleTelemetryLog() {
+  const r = await fetch('/api/toggle_log', { method: 'POST' });
+  const d = await r.json();
+  const badge = document.getElementById('logRecBadge');
+  const btn = document.getElementById('toggleLogBtn');
+  badge.textContent = d.recording ? '● Запись активна (1 Гц)' : '⏸ Запись на паузе';
+  badge.style.color = d.recording ? '#22c55e' : '#f59e0b';
+  btn.textContent = d.recording ? '⏸ Пауза записи' : '▶ Возобновить запись';
+}
+
+async function clearTelemetryLog() {
+  const st = document.getElementById('logActionStatus');
+  const r = await fetch('/api/clear_log', { method: 'POST' });
+  const d = await r.json();
+  st.textContent = d.msg || 'Очищено';
+  setTimeout(() => { st.textContent = ''; }, 3000);
 }
 
 setInterval(pollApi, 600);
