@@ -580,6 +580,7 @@ void initWiFiAndWeb() {
 void initBleElm327() {
     NimBLEDevice::init("ECU-Emulator-BLE");
     NimBLEDevice::setPower(ESP_PWR_LVL_P9); // Максимальная мощность передатчика
+    NimBLEDevice::setMTU(128);
 
     pBleServer = NimBLEDevice::createServer();
     pBleServer->setCallbacks(new ElmBleServerCallbacks());
@@ -709,50 +710,38 @@ void loop() {
         pollStep = (pollStep + 1) % POLL_CMD_COUNT;
     }
 
-    // 4. Приём байтов от STM32 (Serial1)
+        // 3. Обработка ответов от STM32 (собираем полный ответ до '>' или паузы 3 мс)
     if (Serial1.available()) {
-        uint8_t rxBuf[128];
-        int rxLen = Serial1.read(rxBuf, sizeof(rxBuf));
-        if (rxLen > 0) {
-            if (bgPollActive && !externalBusy) {
-                for (int i = 0; i < rxLen; ++i) {
-                    char c = static_cast<char>(rxBuf[i]);
-                    if (c == '>') {
-                        bgLineBuf[bgLineLen] = '\0';
-                        ParseElmHexResponse(bgLineBuf);
-                        bgPollActive = false;
-                        pollStep = (pollStep + 1) % POLL_CMD_COUNT;
+        uint8_t uartLineBuf[128];
+        uint16_t uartLineLen = 0;
+        uint32_t lastRxByteUs = micros();
 
-                        // В конце полного круга опроса обновляем окно и запускаем нейросеть
-                        if (pollStep == 0) {
-                            diagState.histRpm[diagState.histIdx]  = diagState.rpm;
-                            diagState.histLoad[diagState.histIdx] = diagState.load;
-                            diagState.histMap[diagState.histIdx]  = diagState.mapKpa;
-                            diagState.histIdx = (diagState.histIdx + 1) % WINDOW_SIZE;
-                            diagState.histThr[diagState.histIdx] = diagState.throttle;
-                            if (diagState.histCount < WINDOW_SIZE) diagState.histCount++;
-
-                            RunTinyMlInference();
-                        }
-                        break;
-                    } else if (bgLineLen < static_cast<int>(sizeof(bgLineBuf)) - 1) {
-                        bgLineBuf[bgLineLen++] = c;
-                    }
+        while (uartLineLen < sizeof(uartLineBuf) && (micros() - lastRxByteUs) < 3000) {
+            if (Serial1.available()) {
+                uint8_t b = Serial1.read();
+                uartLineBuf[uartLineLen++] = b;
+                lastRxByteUs = micros();
+                if (currentRoute == ActiveRoute::Elm327 && b == '>') {
+                    break;
                 }
-            } else if (currentRoute == ActiveRoute::Studio && studioClient && studioClient.connected()) {
-                studioClient.write(rxBuf, rxLen);
+            }
+        }
+
+        if (uartLineLen > 0) {
+            if (currentRoute == ActiveRoute::Studio && studioClient && studioClient.connected()) {
+                studioClient.write(uartLineBuf, uartLineLen);
             } else {
                 if (elmClient && elmClient.connected()) {
-                    elmClient.write(rxBuf, rxLen);
+                    elmClient.write(uartLineBuf, uartLineLen);
                 }
                 if (bleConnected && pBleNotifyChar) {
+                    // Отправляем ответ порциями по 20 байт без обращения к getPeerInfo()
                     int offset = 0;
-                    while (offset < rxLen) {
-                        int chunk = min(20, rxLen - offset);
-                        pBleNotifyChar->setValue(rxBuf + offset, chunk);
-                        pBleNotifyChar->notify();
+                    while (offset < uartLineLen) {
+                        int chunk = min(20, (int)(uartLineLen - offset));
+                        pBleNotifyChar->notify(uartLineBuf + offset, chunk);
                         offset += chunk;
-                        delay(4);
+                        if (offset < uartLineLen) delay(1);
                     }
                 }
             }
