@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -27,7 +28,13 @@
   .tile-val { font-size: 16px; font-weight: 700; font-family: monospace; margin-top: 3px; }
   .ota-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
   button { background: #0284c7; color: #fff; border: none; padding: 8px 14px; border-radius: 8px; font-weight: 600; cursor: pointer; }
-</style>
+  
+  .scope-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .ch-btn { background: #0f172a; border: 1px solid #334155; color: #cbd5e1; padding: 4px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; }
+  .ch-btn.active { border-color: var(--c); color: #fff; background: rgba(56, 189, 248, 0.14); }
+  canvas#liveScope { width: 100%; height: 190px; background: #090d16; border: 1px solid #334155; border-radius: 8px; display: block; }
+
+  </style>
 </head>
 <body>
 <div class="wrap">
@@ -46,6 +53,20 @@
     <div class="sub" style="margin-bottom:8px; font-weight:700;">ТОП-10 наиболее вероятных состояний (из 24 классов)</div>
     <div id="probsBox"></div>
   </div>
+
+  <div class="card">
+    <div class="scope-bar">
+      <span class="sub" style="font-weight:700;">📈 Живая осциллограмма (последние 50 сек)</span>
+      <div style="display:flex; gap:6px; flex-wrap:wrap;">
+        <button type="button" class="ch-btn active" style="--c:#38bdf8;" onclick="toggleCh('rpm', this)">● RPM</button>
+        <button type="button" class="ch-btn active" style="--c:#22c55e;" onclick="toggleCh('load', this)">● Load %</button>
+        <button type="button" class="ch-btn active" style="--c:#f59e0b;" onclick="toggleCh('mapKpa', this)">● MAP кПа</button>
+        <button type="button" class="ch-btn active" style="--c:#f472b6;" onclick="toggleCh('stft1', this)">● STFT %</button>
+        <button type="button" class="ch-btn" id="scopePauseBtn" onclick="toggleScopePause()">⏸ Пауза</button>
+      </div>
+    </div>
+    <canvas id="liveScope" width="820" height="190"></canvas>
+  </div> 
 
   <div class="card">
     <div class="sub" style="margin-bottom:10px; font-weight:700;">Живые параметры двигателя (OBD-II)</div>
@@ -92,6 +113,85 @@ const DIAG_KB = [
   { name: "Неисправность датчика температуры воздуха (IAT)", steps: ["Сравните показания PID 0x0F (IAT) и PID 0x05 (ECT) на полностью остывшем двигателе — они должны совпадать с уличной температурой."] },
   { name: "Сбой датчика детонации / постоянный откат УОЗ", steps: ["Проверьте момент затяжки датчика детонации на блоке цилиндров и отсутствие трещин на его корпусе.", "Проверьте качество топлива (октановое число) и экранированный провод датчика."] }
 ];
+
+const SCOPE_MAX = 90;
+const scopeHist = { rpm: [], load: [], mapKpa: [], stft1: [] };
+const scopeEnabled = { rpm: true, load: true, mapKpa: true, stft1: true };
+let scopePaused = false;
+
+const CH_META = {
+  rpm:    { color: '#38bdf8', min: 500, max: 4000, label: 'RPM' },
+  load:   { color: '#22c55e', min: 0,   max: 100,  label: 'Load' },
+  mapKpa: { color: '#f59e0b', min: 15,  max: 110,  label: 'MAP' },
+  stft1:  { color: '#f472b6', min: -30, max: 30,   label: 'STFT' }
+};
+
+function toggleCh(key, btn) {
+  scopeEnabled[key] = !scopeEnabled[key];
+  btn.classList.toggle('active', scopeEnabled[key]);
+  drawScope();
+}
+
+function toggleScopePause() {
+  scopePaused = !scopePaused;
+  document.getElementById('scopePauseBtn').textContent = scopePaused ? '▶ Старт' : '⏸ Пауза';
+}
+
+function pushScopeSample(pids) {
+  if (scopePaused) return;
+  for (const k of Object.keys(scopeHist)) {
+    scopeHist[k].push(Number(pids[k]) || 0);
+    if (scopeHist[k].length > SCOPE_MAX) scopeHist[k].shift();
+  }
+  drawScope();
+}
+
+function drawScope() {
+  const cvs = document.getElementById('liveScope');
+  if (!cvs) return;
+  const ctx = cvs.getContext('2d');
+  const W = cvs.width, H = cvs.height;
+
+  ctx.clearRect(0, 0, W, H);
+
+  // Сетка осциллографа
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 1;
+  for (let gx = 0; gx <= W; gx += 82) {
+    ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, H); ctx.stroke();
+  }
+  for (let gy = 0; gy <= H; gy += 38) {
+    ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke();
+  }
+
+  // Отрисовка активных каналов
+  for (const [key, meta] of Object.entries(CH_META)) {
+    if (!scopeEnabled[key]) continue;
+    const arr = scopeHist[key];
+    if (arr.length < 2) continue;
+
+    // Динамическое расширение диапазона, если значение вышло за базовые рамки
+    let lo = meta.min, hi = meta.max;
+    for (const v of arr) {
+      if (v < lo) lo = v - 5;
+      if (v > hi) hi = v + 5;
+    }
+    const span = (hi - lo) || 1;
+
+    ctx.strokeStyle = meta.color;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+
+    for (let i = 0; i < arr.length; i++) {
+      const x = (i / (SCOPE_MAX - 1)) * W;
+      const norm = (arr[i] - lo) / span;
+      const y = H - 10 - norm * (H - 20);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+}
 
 async function pollApi() {
   try {
@@ -166,6 +266,7 @@ async function pollApi() {
     }).join('');
 
     const p = d.pids;
+    pushScopeSample(p);
     const tiles = [
       ['Обороты (0x0C)', `${p.rpm.toFixed(0)} об/мин`],
       ['Нагрузка (0x04)', `${p.load.toFixed(1)} %`],
@@ -211,3 +312,4 @@ pollApi();
 </script>
 </body>
 </html>
+
