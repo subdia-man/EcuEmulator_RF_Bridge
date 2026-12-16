@@ -36,6 +36,10 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
   .ch-btn { background: #0f172a; border: 1px solid #334155; color: #cbd5e1; padding: 4px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; }
   .ch-btn.active { border-color: var(--c); color: #fff; background: rgba(56, 189, 248, 0.14); }
   canvas#liveScope { width: 100%; height: 190px; background: #090d16; border: 1px solid #334155; border-radius: 8px; display: block; }
+  
+  .ai-controls { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  .ai-input { background: #0f172a; border: 1px solid #334155; color: #f8fafc; padding: 8px 10px; border-radius: 8px; font-size: 13px; flex: 1; min-width: 180px; }
+  .ai-answer { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 12px; margin-top: 12px; font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; display: none; }
 
   </style>
 </head>
@@ -74,6 +78,20 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
   <div class="card">
     <div class="sub" style="margin-bottom:10px; font-weight:700;">Живые параметры двигателя (OBD-II)</div>
     <div id="pidsGrid" class="grid"></div>
+  </div>
+
+  <div class="card">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+      <span style="font-weight:700; font-size:14px;">🤖 Облачный AI-эксперт (разбор по VIN и телеметрии)</span>
+      <span class="sub">OpenAI / DeepSeek / Groq / Ollama</span>
+    </div>
+    <div class="ai-controls">
+      <input type="text" id="aiEndpoint" class="ai-input" value="https://openai.com" placeholder="API URL">
+      <input type="text" id="aiModel" class="ai-input" value="gpt-4o-mini" placeholder="Модель (gpt-4o-mini / deepseek-chat)" style="max-width: 190px;">
+      <input type="password" id="aiApiKey" class="ai-input" placeholder="API Key (сохраняется в браузере)">
+      <button type="button" id="askAiBtn" onclick="askCloudAi()">Спросить AI</button>
+    </div>
+    <div id="aiAnswerBox" class="ai-answer"></div>
   </div>
 
   <div class="card">
@@ -121,6 +139,7 @@ const SCOPE_MAX = 90;
 const scopeHist = { rpm: [], load: [], mapKpa: [], stft1: [] };
 const scopeEnabled = { rpm: true, load: true, mapKpa: true, stft1: true };
 let scopePaused = false;
+let lastDiagSnapshot = null;
 
 const CH_META = {
   rpm:    { color: '#38bdf8', min: 500, max: 4000, label: 'RPM' },
@@ -200,6 +219,8 @@ async function pollApi() {
   try {
     const r = await fetch('/api/diag');
     const d = await r.json();
+    lastDiagSnapshot = d;
+
     document.getElementById('linkState').textContent = d.hasLink ? '● STM32 ONLINE' : '○ Опрос STM32...';
     document.getElementById('modelSrcBadge').textContent = `Модель: ${d.modelSrc}`;
 
@@ -260,6 +281,87 @@ async function uploadModel() {
     pollApi();
   } catch (e) {
     st.textContent = 'Ошибка загрузки по Wi-Fi';
+  }
+}
+
+// Восстанавливаем настройки API из памяти браузера
+window.addEventListener('DOMContentLoaded', () => {
+  if (localStorage.getItem('ecu_ai_url')) document.getElementById('aiEndpoint').value = localStorage.getItem('ecu_ai_url');
+  if (localStorage.getItem('ecu_ai_model')) document.getElementById('aiModel').value = localStorage.getItem('ecu_ai_model');
+  if (localStorage.getItem('ecu_ai_key')) document.getElementById('aiApiKey').value = localStorage.getItem('ecu_ai_key');
+});
+
+async function askCloudAi() {
+  const ansBox = document.getElementById('aiAnswerBox');
+  const btn = document.getElementById('askAiBtn');
+  const url = document.getElementById('aiEndpoint').value.trim();
+  const model = document.getElementById('aiModel').value.trim();
+  const key = document.getElementById('aiApiKey').value.trim();
+
+  if (!lastDiagSnapshot) {
+    ansBox.style.display = 'block';
+    ansBox.textContent = 'Нет данных от ЭБУ. Дождитесь опроса STM32.';
+    return;
+  }
+  if (!key && !url.includes('localhost') && !url.includes('127.0.0.1')) {
+    ansBox.style.display = 'block';
+    ansBox.textContent = 'Укажите API-ключ (или адрес локального Ollama / LM Studio).';
+    return;
+  }
+
+  localStorage.setItem('ecu_ai_url', url);
+  localStorage.setItem('ecu_ai_model', model);
+  localStorage.setItem('ecu_ai_key', key);
+
+  const d = lastDiagSnapshot;
+  const bestInfo = DIAG_KB[d.bestClass] || { name: 'Неизвестно' };
+  const conf = (d.probs[d.bestClass] * 100).toFixed(1);
+  const p = d.pids;
+
+  const prompt = [
+    `Ты опытный автодиагност-моторист. Проанализируй телеметрию OBD-II и дай конкретный план проверки автомобиля.`,
+    `VIN: ${d.vin}`,
+    `Вердикт бортовой нейросети TinyML: ${bestInfo.name} (уверенность ${conf}%)`,
+    `Активные ошибки DTC (Service 03): ${d.dtcs}`,
+    `Параметры двигателя: RPM=${p.rpm.toFixed(0)} об/мин, Load=${p.load.toFixed(1)}%, ECT=${p.ect.toFixed(0)}°C, ` +
+    `STFT1=${p.stft1.toFixed(1)}%, LTFT1=${p.ltft1.toFixed(1)}%, FuelPress=${p.fuelPress.toFixed(0)} кПа, ` +
+    `MAP=${p.mapKpa.toFixed(0)} кПа, Speed=${p.speed.toFixed(0)} км/ч, Timing=${p.timing.toFixed(1)}°, ` +
+    `MAF=${p.maf.toFixed(2)} г/с, Throttle=${p.throttle.toFixed(1)}%, Счётчик пропусков S06=${p.misfire.toFixed(0)}.`,
+    `Укажи: 1) Расшифровку автомобиля по VIN (если валидный) и его типовые слабые места по этой проблеме. ` +
+    `2) Причинно-следственную связь между показаниями датчиков. 3) Пошаговую проверку от простого к сложному с эталонными значениями мультиметра/сканера.`
+  ].join('\n');
+
+  btn.disabled = true;
+  btn.textContent = 'Анализ...';
+  ansBox.style.display = 'block';
+  ansBox.textContent = '⏳ Отправка среза телеметрии в AI-эксперт...';
+
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (key) headers['Authorization'] = `Bearer ${key}`;
+
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model,
+        messages: [{ role: 'user', content: prompt }],
+        temperature: 0.3
+      })
+    });
+
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+    }
+
+    const data = await resp.json();
+    const reply = data.choices?.[0]?.message?.content || 'Пустой ответ от модели';
+    ansBox.textContent = reply;
+  } catch (err) {
+    ansBox.textContent = `Ошибка запроса к AI: ${err.message}`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Спросить AI';
   }
 }
 
