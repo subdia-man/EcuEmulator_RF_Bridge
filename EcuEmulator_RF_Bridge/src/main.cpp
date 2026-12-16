@@ -50,9 +50,10 @@ SX1262 radio = new Module(LORA_NSS_PIN, LORA_DIO1_PIN, LORA_RST_PIN, LORA_BUSY_P
 // ============================================================================
 // 3. BLE GATT ELM327 (FFF0 / FFF1 / FFF2)
 // ============================================================================
-#define ELM_SERVICE_UUID        "0000fff0-0000-1000-8000-00805f9b34fb"
-#define ELM_CHAR_NOTIFY_UUID    "0000fff1-0000-1000-8000-00805f9b34fb"
-#define ELM_CHAR_WRITE_UUID     "0000fff2-0000-1000-8000-00805f9b34fb"
+// Используем стандартные 16-битные UUID BLE ELM327 (занимают минимум места в рекламном пакете)
+#define ELM_SERVICE_UUID        "FFF0"
+#define ELM_CHAR_NOTIFY_UUID    "FFF1"
+#define ELM_CHAR_WRITE_UUID     "FFF2"
 
 NimBLEServer*         pBleServer     = nullptr;
 NimBLECharacteristic* pBleNotifyChar = nullptr;
@@ -578,6 +579,8 @@ void initWiFiAndWeb() {
 
 void initBleElm327() {
     NimBLEDevice::init("ECU-Emulator-BLE");
+    NimBLEDevice::setPower(ESP_PWR_LVL_P9); // Максимальная мощность передатчика
+
     pBleServer = NimBLEDevice::createServer();
     pBleServer->setCallbacks(new ElmBleServerCallbacks());
 
@@ -595,9 +598,14 @@ void initBleElm327() {
 
     pService->start();
 
+    // Формируем корректный рекламный пакет для NimBLE 2.x (Имя + 16-битный UUID FFF0)
+    NimBLEAdvertisementData advData;
+    advData.setFlags(BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP);
+    advData.setName("ECU-Emulator-BLE");
+    advData.addServiceUUID(ELM_SERVICE_UUID);
+
     NimBLEAdvertising* pAdv = NimBLEDevice::getAdvertising();
-    pAdv->addServiceUUID(ELM_SERVICE_UUID);
-    pAdv->setName("ECU-Emulator-BLE");
+    pAdv->setAdvertisementData(advData);
     pAdv->start();
 }
 
