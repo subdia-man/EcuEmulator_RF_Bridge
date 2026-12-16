@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ECU AI Diagnostics — RF-Bridge</title>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 16px; }
+  .wrap { max-width: 820px; margin: 0 auto; }
+  .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 16px; margin-bottom: 14px; }
+  .verdict-ok { border-color: #22c55e; background: rgba(34, 197, 94, 0.12); }
+  .verdict-fault { border-color: #ef4444; background: rgba(239, 68, 68, 0.14); }
+  h1 { font-size: 18px; margin: 0 0 12px 0; color: #38bdf8; display: flex; justify-content: space-between; }
+  .verdict-title { font-size: 20px; font-weight: 800; margin-bottom: 6px; }
+  .sub { font-size: 13px; color: #94a3b8; }
+  .bar-row { margin: 8px 0; }
+  .bar-label { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 3px; }
+  .bar-bg { background: #0f172a; height: 8px; border-radius: 4px; overflow: hidden; }
+  .bar-fill { height: 100%; background: #38bdf8; transition: width 0.25s; }
+  .bar-fill.top { background: #22c55e; }
+  .bar-fill.fault { background: #ef4444; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .tile { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 10px; }
+  .tile-name { font-size: 11px; color: #94a3b8; }
+  .tile-val { font-size: 16px; font-weight: 700; font-family: monospace; margin-top: 3px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1><span>🧠 TinyML Автодиагностика ЭБУ</span><span id="linkState" class="sub">Ожидание STM32...</span></h1>
+  <div id="verdictCard" class="card">
+    <div id="verdictText" class="verdict-title">Анализ потока данных...</div>
+    <div id="dtcText" class="sub">DTC: —</div>
+  </div>
+  <div class="card">
+    <div class="sub" style="margin-bottom:8px; font-weight:700;">Вероятности состояний (TinyML MLP)</div>
+    <div id="probsBox"></div>
+  </div>
+  <div class="card">
+    <div class="sub" style="margin-bottom:10px; font-weight:700;">Живые параметры двигателя (OBD-II)</div>
+    <div id="pidsGrid" class="grid"></div>
+  </div>
+</div>
+<script>
+const LABELS = [
+  "Норма (Двигатель исправен)",
+  "Пропуски зажигания / отказ свечи",
+  "Подсос воздуха (Бедная смесь)",
+  "Перелив топлива / форсунка",
+  "Неисправность ДМРВ (MAF)",
+  "Деградация катализатора",
+  "Неисправность лямбда-зонда B1S1",
+  "Неисправность термостата / перегрев",
+  "Падение давления топлива"
+];
+async function pollApi() {
+  try {
+    // Вместо const r = await fetch('/api/diag'); const d = await r.json(); вставь:
+    const d = {
+    hasLink: true,
+    bestClass: 1,
+    dtcs: "P0301, P0300",
+    probs: [0.002, 0.964, 0.015, 0.001, 0.001, 0.005, 0.002, 0.001, 0.001, 0.002, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001],
+    pids: { rpm: 750, load: 39.0, ect: 92, stft1: 17.2, ltft1: 11.7, fuelPress: 360, mapKpa: 48, speed: 0, timing: 9.0, maf: 3.80, throttle: 16.5, misfire: 42 }
+    };
+
+    document.getElementById('linkState').textContent = d.hasLink ? '● STM32 ONLINE' : '○ Опрос STM32...';
+    const vc = document.getElementById('verdictCard');
+    vc.className = 'card ' + (d.bestClass === 0 ? 'verdict-ok' : 'verdict-fault');
+    const conf = (d.probs[d.bestClass] * 100).toFixed(1);
+    document.getElementById('verdictText').textContent = `${LABELS[d.bestClass]} (${conf}%)`;
+    document.getElementById('dtcText').textContent = `Активные ошибки (Service 03): ${d.dtcs}`;
+
+    let probsHtml = '';
+    for (let i = 0; i < LABELS.length; i++) {
+      const pct = (d.probs[i] * 100).toFixed(1);
+      const cls = (i === d.bestClass) ? (i === 0 ? 'top' : 'fault') : '';
+      probsHtml += `<div class="bar-row"><div class="bar-label"><span>${LABELS[i]}</span><b>${pct}%</b></div><div class="bar-bg"><div class="bar-fill ${cls}" style="width:${pct}%"></div></div></div>`;
+    }
+    document.getElementById('probsBox').innerHTML = probsHtml;
+
+    const p = d.pids;
+    const tiles = [
+      ['Обороты (0x0C)', `${p.rpm.toFixed(0)} об/мин`],
+      ['Нагрузка (0x04)', `${p.load.toFixed(1)} %`],
+      ['Темп. ОЖ (0x05)', `${p.ect.toFixed(0)} °C`],
+      ['STFT B1 (0x06)', `${p.stft1.toFixed(1)} %`],
+      ['LTFT B1 (0x07)', `${p.ltft1.toFixed(1)} %`],
+      ['Давл. топл. (0x0A)', `${p.fuelPress.toFixed(0)} кПа`],
+      ['MAP впуск (0x0B)', `${p.mapKpa.toFixed(0)} кПа`],
+      ['Скорость (0x0D)', `${p.speed.toFixed(0)} км/ч`],
+      ['УОЗ (0x0E)', `${p.timing.toFixed(1)} °`],
+      ['MAF воздух (0x10)', `${p.maf.toFixed(2)} г/с`],
+      ['Дроссель (0x11)', `${p.throttle.toFixed(1)} %`],
+      ['Пропуски S06', `${p.misfire.toFixed(0)} шт.`]
+    ];
+    document.getElementById('pidsGrid').innerHTML = tiles.map(([n, v]) =>
+      `<div class="tile"><div class="tile-name">${n}</div><div class="tile-val">${v}</div></div>`
+    ).join('');
+  } catch (e) {}
+}
+setInterval(pollApi, 600);
+pollApi();
+</script>
+</body>
+</html>
