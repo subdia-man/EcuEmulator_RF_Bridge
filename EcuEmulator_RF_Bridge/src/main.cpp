@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <LittleFS.h>
+#include <ESPmDNS.h>
 #include "model_data.h"
 #include "web_ui.h"
 // ============================================================================
@@ -449,6 +450,10 @@ void initWiFiAndWeb() {
         }
     );
     webServer.begin();
+    if (MDNS.begin("ecu-bridge")) {
+        MDNS.addService("http", "tcp", 80);
+        Serial.println("[mDNS] Started: http://ecu-bridge.local");
+    }
 }
 
 void initBleElm327() {
