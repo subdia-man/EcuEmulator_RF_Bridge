@@ -100,6 +100,10 @@ struct DiagTelemetry {
     float iat         = 32.0f;
     float maf         = 2.7f;
     float throttle    = 12.5f;
+    // Параметры Service 05
+    float s05O2Vmin     = 0.10f;
+    float s05O2SwTime   = 72.0f;
+    float histThr[WINDOW_SIZE] = {12.5f, 12.5f, 12.5f, 12.5f, 12.5f, 12.5f, 12.5f, 12.5f};
 
     // Параметры Service 06
     float s06MisfireMax = 0.0f;
@@ -128,7 +132,8 @@ const char* const POLL_COMMANDS[] = {
     "01 04\r", "01 05\r", "01 06\r", "01 07\r",
     "01 0A\r", "01 0B\r", "01 0C\r", "01 0D\r",
     "01 0E\r", "01 0F\r", "01 10\r", "01 11\r",
-    "06 A2\r", "06 A3\r", "06 21\r", "03\r"
+    "06 A2\r", "06 A3\r", "06 21\r", "03\r",
+    "05 07 01\r", "05 05 01\r", "03\r"
 };
 constexpr int POLL_CMD_COUNT = sizeof(POLL_COMMANDS) / sizeof(POLL_COMMANDS[0]);
 int      pollStep       = 0;
@@ -144,10 +149,12 @@ void DecodeDtcWord(uint16_t w, char out[6]) {
 }
 
 void RunTinyMlInference() {
+
     int n = (diagState.histCount > 0) ? diagState.histCount : 1;
     float rpmSum = 0, rpmMin = 1e9f, rpmMax = -1e9f;
     float loadSum = 0, loadMin = 1e9f, loadMax = -1e9f;
     float mapSum = 0, mapMin = 1e9f, mapMax = -1e9f;
+    float thrSum = 0, thrMin = 1e9f, thrMax = -1e9f;
 
     for (int i = 0; i < n; ++i) {
         float r = diagState.histRpm[i];
@@ -164,27 +171,25 @@ void RunTinyMlInference() {
         mapSum += m;
         if (m < mapMin) mapMin = m;
         if (m > mapMax) mapMax = m;
+
+        float t = diagState.histThr[i];
+        thrSum += t;
+        if (t < thrMin) thrMin = t;
+        if (t > thrMax) thrMax = t;
     }
 
     float features[TinyDiagModel::INPUT_DIM] = {
-        loadSum / n,
-        diagState.ect,
-        diagState.stft1,
-        diagState.ltft1,
-        diagState.fuelPress,
-        mapSum / n,
-        rpmSum / n,
-        diagState.speed,
-        diagState.timing,
-        diagState.iat,
-        diagState.maf,
-        diagState.throttle,
-        (n > 1) ? (rpmMax - rpmMin) : 12.0f,
-        (n > 1) ? (loadMax - loadMin) : 1.0f,
-        (n > 1) ? (mapMax - mapMin) : 1.0f,
-        diagState.s06MisfireMax,
-        diagState.s06CatRatio
+    loadSum / n, diagState.ect, diagState.stft1, diagState.ltft1, diagState.fuelPress,
+    mapSum / n, rpmSum / n, diagState.speed, diagState.timing, diagState.iat,
+    diagState.maf, thrSum / n,
+    (n > 1) ? (rpmMax - rpmMin) : 12.0f,
+    (n > 1) ? (loadMax - loadMin) : 1.0f,
+    (n > 1) ? (mapMax - mapMin) : 1.0f,
+    (n > 1) ? (thrMax - thrMin) : 0.2f,
+    diagState.s06MisfireMax, diagState.s06CatRatio,
+    diagState.s05O2Vmin, diagState.s05O2SwTime
     };
+
 
     diagState.bestClass = TinyDiagModel::Predict(features, diagState.probs);
     diagState.lastUpdateMs = millis();
@@ -242,6 +247,16 @@ void ParseElmHexResponse(const char* resp) {
             case 0x10: diagState.maf = ((static_cast<uint16_t>(A) << 8) | B) / 100.0f; break;
             case 0x11: diagState.throttle = (A * 100.0f) / 255.0f; break;
             default: break;
+        }
+    }
+    // Ответ Service 05 (0x45): [0x45, TID, O2SensorID, RawVal]
+    else if (bytes[0] == 0x45 && bCount >= 4) {
+        uint8_t tid = bytes[1];
+        uint8_t raw = bytes[3];
+        if (tid == 0x07) {
+            diagState.s05O2Vmin = raw * 0.005f;
+        } else if (tid == 0x05) {
+            diagState.s05O2SwTime = raw * 4.0f;
         }
     }
     // Ответ Service 06 (0x46): [0x46, MID, TID, UASID, ValHi, ValLo, MinHi, MinLo, MaxHi, MaxLo]
@@ -385,7 +400,7 @@ void handleWebRoot() {
 }
 
 void handleApiDiag() {
-    char jsonBuf[768];
+    char jsonBuf[1024];
     snprintf(
         jsonBuf, sizeof(jsonBuf),
         "{\"hasLink\":%s,\"bestClass\":%d,\"dtcs\":\"%s\","
@@ -399,6 +414,9 @@ void handleApiDiag() {
         diagState.probs[0], diagState.probs[1], diagState.probs[2],
         diagState.probs[3], diagState.probs[4], diagState.probs[5],
         diagState.probs[6], diagState.probs[7], diagState.probs[8],
+        diagState.probs[9], diagState.probs[10], diagState.probs[11],
+        diagState.probs[12], diagState.probs[13], diagState.probs[14],
+        diagState.probs[15], diagState.probs[16], diagState.probs[17],
         diagState.rpm, diagState.load, diagState.ect, diagState.stft1, diagState.ltft1,
         diagState.fuelPress, diagState.mapKpa, diagState.speed, diagState.timing, diagState.maf,
         diagState.throttle, diagState.s06MisfireMax
@@ -606,6 +624,7 @@ void loop() {
                             diagState.histLoad[diagState.histIdx] = diagState.load;
                             diagState.histMap[diagState.histIdx]  = diagState.mapKpa;
                             diagState.histIdx = (diagState.histIdx + 1) % WINDOW_SIZE;
+                            diagState.histThr[diagState.histIdx] = diagState.throttle;
                             if (diagState.histCount < WINDOW_SIZE) diagState.histCount++;
 
                             RunTinyMlInference();
