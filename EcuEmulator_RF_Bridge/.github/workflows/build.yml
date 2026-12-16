@@ -1,0 +1,43 @@
+name: Build RF-Bridge Firmware & TinyML Model
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Клонирование репозитория
+        uses: actions/checkout@v4
+
+      - name: Настройка Python и обучение модели
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          pip install numpy
+          python ml_trainer/train_diag_model.py
+
+      - name: Кэширование PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.platformio/.cache
+          key: ${{ runner.os }}-pio-${{ hashFiles('platformio.ini') }}
+
+      - name: Сборка прошивки PlatformIO
+        run: |
+          pip install platformio
+          pio run
+
+      - name: Сохранение артефактов (firmware.bin и model.bin)
+        uses: actions/upload-artifact@v4
+        with:
+          name: rf-bridge-release
+          path: |
+            .pio/build/heltec_wifi_lora_32_V3/firmware.bin
+            ml_trainer/model.bin
