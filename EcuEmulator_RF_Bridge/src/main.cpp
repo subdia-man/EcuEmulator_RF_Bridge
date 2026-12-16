@@ -421,6 +421,69 @@ void handleApiCmd() {
     webServer.send(200, "application/json", "{\"ok\":true}");
 }
 
+// ============================================================================
+// 8. ТЕЛЕМЕТРИЧЕСКИЙ РЕГИСТРАТОР ("ЧЁРНЫЙ ЯЩИК" В LITTLEFS -> CSV)
+// ============================================================================
+constexpr size_t MAX_CSV_LOG_BYTES = 256 * 1024; // Лимит 256 КБ (~1 час записи)
+const char* CSV_HEADER = "uptime_s;class_id;conf_pct;rpm;load;ect;stft1;ltft1;fuel_press;map_kpa;speed;timing;iat;maf;throttle;misfire_s06;dtcs\n";
+
+String   logRamBuffer;
+uint32_t lastLogSampleMs = 0;
+uint32_t lastLogFlushMs  = 0;
+bool     logRecording    = true;
+
+void flushTelemetryLogToFlash() {
+    if (logRamBuffer.length() == 0) return;
+
+    if (!LittleFS.exists("/telemetry.csv")) {
+        File f = LittleFS.open("/telemetry.csv", "w");
+        if (f) {
+            f.print(CSV_HEADER);
+            f.close();
+        }
+    } else {
+        File fCheck = LittleFS.open("/telemetry.csv", "r");
+        if (fCheck && fCheck.size() >= MAX_CSV_LOG_BYTES) {
+            fCheck.close();
+            LittleFS.remove("/telemetry_prev.csv");
+            LittleFS.rename("/telemetry.csv", "/telemetry_prev.csv");
+            File fNew = LittleFS.open("/telemetry.csv", "w");
+            if (fNew) {
+                fNew.print(CSV_HEADER);
+                fNew.close();
+            }
+        } else if (fCheck) {
+            fCheck.close();
+        }
+    }
+
+    File fApp = LittleFS.open("/telemetry.csv", "a");
+    if (fApp) {
+        fApp.print(logRamBuffer);
+        fApp.close();
+        logRamBuffer = "";
+    }
+}
+
+void appendTelemetrySample() {
+    if (!logRecording || !diagState.hasLink) return;
+
+    char line[220];
+    snprintf(
+        line, sizeof(line),
+        "%lu;%d;%.1f;%.0f;%.1f;%.0f;%.1f;%.1f;%.0f;%.0f;%.0f;%.1f;%.0f;%.2f;%.1f;%.0f;%s\n",
+        (unsigned long)(millis() / 1000),
+        diagState.bestClass,
+        diagState.probs[diagState.bestClass] * 100.0f,
+        diagState.rpm, diagState.load, diagState.ect,
+        diagState.stft1, diagState.ltft1, diagState.fuelPress,
+        diagState.mapKpa, diagState.speed, diagState.timing,
+        diagState.iat, diagState.maf, diagState.throttle,
+        diagState.s06MisfireMax, diagState.dtcListStr
+    );
+    logRamBuffer += line;
+}
+
 void handleDownloadCsv() {
     flushTelemetryLogToFlash(); // Сбрасываем свежие данные из RAM перед скачиванием
     if (!LittleFS.exists("/telemetry.csv")) {
@@ -565,69 +628,6 @@ void initTinyMlStorage() {
         }
         if (f) f.close();
     }
-}
-
-// ============================================================================
-// 8. ТЕЛЕМЕТРИЧЕСКИЙ РЕГИСТРАТОР ("ЧЁРНЫЙ ЯЩИК" В LITTLEFS -> CSV)
-// ============================================================================
-constexpr size_t MAX_CSV_LOG_BYTES = 256 * 1024; // Лимит 256 КБ (~1 час записи)
-const char* CSV_HEADER = "uptime_s;class_id;conf_pct;rpm;load;ect;stft1;ltft1;fuel_press;map_kpa;speed;timing;iat;maf;throttle;misfire_s06;dtcs\n";
-
-String   logRamBuffer;
-uint32_t lastLogSampleMs = 0;
-uint32_t lastLogFlushMs  = 0;
-bool     logRecording    = true;
-
-void flushTelemetryLogToFlash() {
-    if (logRamBuffer.length() == 0) return;
-
-    if (!LittleFS.exists("/telemetry.csv")) {
-        File f = LittleFS.open("/telemetry.csv", "w");
-        if (f) {
-            f.print(CSV_HEADER);
-            f.close();
-        }
-    } else {
-        File fCheck = LittleFS.open("/telemetry.csv", "r");
-        if (fCheck && fCheck.size() >= MAX_CSV_LOG_BYTES) {
-            fCheck.close();
-            LittleFS.remove("/telemetry_prev.csv");
-            LittleFS.rename("/telemetry.csv", "/telemetry_prev.csv");
-            File fNew = LittleFS.open("/telemetry.csv", "w");
-            if (fNew) {
-                fNew.print(CSV_HEADER);
-                fNew.close();
-            }
-        } else if (fCheck) {
-            fCheck.close();
-        }
-    }
-
-    File fApp = LittleFS.open("/telemetry.csv", "a");
-    if (fApp) {
-        fApp.print(logRamBuffer);
-        fApp.close();
-        logRamBuffer = "";
-    }
-}
-
-void appendTelemetrySample() {
-    if (!logRecording || !diagState.hasLink) return;
-
-    char line[220];
-    snprintf(
-        line, sizeof(line),
-        "%lu;%d;%.1f;%.0f;%.1f;%.0f;%.1f;%.1f;%.0f;%.0f;%.0f;%.1f;%.0f;%.2f;%.1f;%.0f;%s\n",
-        (unsigned long)(millis() / 1000),
-        diagState.bestClass,
-        diagState.probs[diagState.bestClass] * 100.0f,
-        diagState.rpm, diagState.load, diagState.ect,
-        diagState.stft1, diagState.ltft1, diagState.fuelPress,
-        diagState.mapKpa, diagState.speed, diagState.timing,
-        diagState.iat, diagState.maf, diagState.throttle,
-        diagState.s06MisfireMax, diagState.dtcListStr
-    );
-    logRamBuffer += line;
 }
 
 void setup() {
