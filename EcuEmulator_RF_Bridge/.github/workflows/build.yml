@@ -5,6 +5,10 @@ on:
     branches: [ main, master ]
   pull_request:
 
+defaults:
+  run:
+    working-directory: EcuEmulator_RF_Bridge
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -27,7 +31,7 @@ jobs:
           path: |
             ~/.cache/pip
             ~/.platformio/.cache
-          key: ${{ runner.os }}-pio-${{ hashFiles('platformio.ini') }}
+          key: ${{ runner.os }}-pio-${{ hashFiles('EcuEmulator_RF_Bridge/platformio.ini') }}
 
       - name: Сборка прошивки PlatformIO
         run: |
@@ -39,5 +43,5 @@ jobs:
         with:
           name: rf-bridge-release
           path: |
-            .pio/build/heltec_wifi_lora_32_V3/firmware.bin
-            ml_trainer/model.bin
+            EcuEmulator_RF_Bridge/.pio/build/heltec_wifi_lora_32_V3/firmware.bin
+            EcuEmulator_RF_Bridge/ml_trainer/model.bin
