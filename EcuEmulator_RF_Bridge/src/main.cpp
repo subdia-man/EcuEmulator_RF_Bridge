@@ -350,11 +350,19 @@ void handleApiDiag() {
 // ============================================================================
 // 7. КОЛЛБЭКИ BLE, OLED, WI-FI И LORA
 // ============================================================================
+uint16_t negotiatedMtu = 23;
 class ElmBleServerCallbacks : public NimBLEServerCallbacks {
-    void onConnect(NimBLEServer*, NimBLEConnInfo&) override { bleConnected = true; }
-    void onDisconnect(NimBLEServer*, NimBLEConnInfo&, int) override {
+    void onConnect(NimBLEServer*, NimBLEConnInfo&) override {
+        bleConnected = true;
+        negotiatedMtu = 23;
+    }
+    void onDisconnect(NimBLEServer* s, NimBLEConnInfo&, int) override {
         bleConnected = false;
-        NimBLEDevice::startAdvertising();
+        negotiatedMtu = 23;
+        s->getAdvertising()->start();
+    }
+    void onMTUChange(uint16_t MTU, NimBLEConnInfo&) override {
+        negotiatedMtu = MTU;
     }
 };
 
@@ -734,14 +742,14 @@ void loop() {
                 if (elmClient && elmClient.connected()) {
                     elmClient.write(uartLineBuf, uartLineLen);
                 }
-                if (bleConnected && pBleNotifyChar) {
-                    // Отправляем ответ порциями по 20 байт без обращения к getPeerInfo()
+                                if (bleConnected && pBleNotifyChar) {
+                    int maxChunk = (negotiatedMtu > 23) ? (negotiatedMtu - 3) : 20;
                     int offset = 0;
                     while (offset < uartLineLen) {
-                        int chunk = min(20, (int)(uartLineLen - offset));
+                        int chunk = min(maxChunk, (int)(uartLineLen - offset));
                         pBleNotifyChar->notify(uartLineBuf + offset, chunk);
                         offset += chunk;
-                        if (offset < uartLineLen) delay(1);
+                        if (offset < uartLineLen) delay(10);
                     }
                 }
             }
