@@ -6,13 +6,15 @@
 <title>ECU AI Diagnostics — RF-Bridge</title>
 <style>
   body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 16px; }
-  .wrap { max-width: 820px; margin: 0 auto; }
+  .wrap { max-width: 860px; margin: 0 auto; }
   .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 16px; margin-bottom: 14px; }
   .verdict-ok { border-color: #22c55e; background: rgba(34, 197, 94, 0.12); }
   .verdict-fault { border-color: #ef4444; background: rgba(239, 68, 68, 0.14); }
-  h1 { font-size: 18px; margin: 0 0 12px 0; color: #38bdf8; display: flex; justify-content: space-between; }
+  h1 { font-size: 18px; margin: 0 0 12px 0; color: #38bdf8; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
   .verdict-title { font-size: 20px; font-weight: 800; margin-bottom: 6px; }
   .sub { font-size: 13px; color: #94a3b8; }
+  .rec-box { background: rgba(15, 23, 42, 0.65); border-left: 3px solid #38bdf8; padding: 10px 12px; border-radius: 6px; margin-top: 10px; font-size: 13.5px; line-height: 1.5; }
+  .rec-box ul { margin: 6px 0 0 0; padding-left: 18px; }
   .bar-row { margin: 8px 0; }
   .bar-label { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 3px; }
   .bar-bg { background: #0f172a; height: 8px; border-radius: 4px; overflow: hidden; }
@@ -23,61 +25,145 @@
   .tile { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 10px; }
   .tile-name { font-size: 11px; color: #94a3b8; }
   .tile-val { font-size: 16px; font-weight: 700; font-family: monospace; margin-top: 3px; }
+  .ota-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+  button { background: #0284c7; color: #fff; border: none; padding: 8px 14px; border-radius: 8px; font-weight: 600; cursor: pointer; }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1><span>🧠 TinyML Автодиагностика ЭБУ</span><span id="linkState" class="sub">Ожидание STM32...</span></h1>
+  <h1>
+    <span>🧠 TinyML Автодиагностика ЭБУ</span>
+    <span id="linkState" class="sub">Ожидание STM32...</span>
+  </h1>
+
   <div id="verdictCard" class="card">
     <div id="verdictText" class="verdict-title">Анализ потока данных...</div>
-    <div id="dtcText" class="sub">DTC: —</div>
+    <div id="metaText" class="sub">VIN: — • DTC: —</div>
+    <div id="recBox" class="rec-box"></div>
   </div>
+
   <div class="card">
-    <div class="sub" style="margin-bottom:8px; font-weight:700;">Вероятности состояний (TinyML MLP)</div>
+    <div class="sub" style="margin-bottom:8px; font-weight:700;">ТОП-10 наиболее вероятных состояний (из 24 классов)</div>
     <div id="probsBox"></div>
   </div>
+
   <div class="card">
     <div class="sub" style="margin-bottom:10px; font-weight:700;">Живые параметры двигателя (OBD-II)</div>
     <div id="pidsGrid" class="grid"></div>
   </div>
+
+  <div class="card">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+      <span style="font-weight:700; font-size:14px;">⚙️ OTA-обновление нейросети (LittleFS)</span>
+      <span id="modelSrcBadge" class="sub">Модель: —</span>
+    </div>
+    <div class="ota-row">
+      <input type="file" id="modelFileInput" accept=".bin">
+      <button type="button" onclick="uploadModel()">Загрузить model.bin по Wi-Fi</button>
+      <span id="otaStatus" class="sub"></span>
+    </div>
+  </div>
 </div>
+
 <script>
-const LABELS = [
-  "Норма (Двигатель исправен)",
-  "Пропуски зажигания / отказ свечи",
-  "Подсос воздуха (Бедная смесь)",
-  "Перелив топлива / форсунка",
-  "Неисправность ДМРВ (MAF)",
-  "Деградация катализатора",
-  "Неисправность лямбда-зонда B1S1",
-  "Неисправность термостата / перегрев",
-  "Падение давления топлива"
+const DIAG_KB = [
+  { name: "Норма (Двигатель исправен)", steps: ["Все параметры топливоподачи, зажигания и газораспределения в пределах заводских допусков.", "Ремонт не требуется."] },
+  { name: "Пропуски зажигания / износ свечи", steps: ["Проверьте счётчики пропусков по цилиндрам в Mode $06 (MID A2..A5) для локализации цилиндра.", "Выкрутите свечу проблемного цилиндра: проверьте зазор, состояние изолятора и наличие нагара.", "Осмотрите свечной наконечник на предмет следов пробоя."] },
+  { name: "Отказ катушки зажигания / обрыв цепи", steps: ["Поменяйте катушку зажигания проблемного цилиндра местами с соседним и проверьте, переместится ли пропуск в Mode $06.", "Проверьте питание +12В, массу и управляющий импульс на разъёме катушки."] },
+  { name: "Подсос неучтённого воздуха во впуск", steps: ["Проверьте герметичность гофры после ДМРВ, вакуумных трубок и прокладок впускного коллектора дымогенератором.", "Осмотрите клапан вентиляции картерных газов (PCV) на предмет зависания."] },
+  { name: "Утечка вакуума вакуумного усилителя тормозов", steps: ["Пережмите шланг ВУТ на холостом ходу и отследите падение STFT к 0%.", "Проверьте обратный клапан и диафрагму вакуумного усилителя тормозов."] },
+  { name: "Перелив топлива / негерметичность форсунки", steps: ["Проверьте форсунки на стенде на герметичность (удержание давления после глушения ДВС).", "Проверьте клапан продувки адсорбера (EVAP) — при заклинивании в открытом виде он обогащает смесь."] },
+  { name: "Забитые топливные форсунки", steps: ["Сравните STFT/LTFT на холостом ходу и под нагрузкой (на ХХ норма, под нагрузкой уходят в +15..25%).", "Выполните промывку топливных форсунок и замерьте баланс производительности."] },
+  { name: "Падение давления в топливной рампе", steps: ["Подключите механический манометр к топливной рампе и сравните с показаниями PID 0x0A.", "Проверьте сетку бензонасоса, топливный фильтр тонкой очистки и производительность насоса."] },
+  { name: "Завышенное давление топлива", steps: ["Проверьте регулятор давления топлива (РДТ) и вакуумную трубку управления на нём.", "Проверьте проходимость обратной топливной магистрали в бак."] },
+  { name: "ДМРВ (MAF) занижает показания / загрязнён", steps: ["Осмотрите чувствительный элемент ДМРВ на наличие масляной плёнки или пыли и промойте спецсоставом.", "Проверьте опорное напряжение +5В и массу на разъёме расходомера."] },
+  { name: "ДМРВ (MAF) завышает показания", steps: ["Проверьте целостность сигнального провода MAF на замыкание с +5В/+12В.", "Сравните расход воздуха на ХХ с нормой для объёма двигателя (~2.0–3.5 г/с)."] },
+  { name: "Неисправность ДАД (MAP-сенсора)", steps: ["На заглушенном двигателе (зажигание ВКЛ) MAP должен показывать атмосферное давление (~98–101 кПа).", "Проверьте герметичность штуцера MAP и проводку сигнала."] },
+  { name: "Сбой ДПДЗ / дроссельной заслонки", steps: ["Плавно нажмите педаль газа на заглушенном ДВС и проверьте плавность изменения PID 0x11 без провалов.", "Очистите дроссельный узел от нагара и выполните адаптацию заслонки."] },
+  { name: "Подклинивание регулятора холостого хода (РХХ)", steps: ["Снимите и промойте канал и шток регулятора холостого хода.", "Проверьте сопротивление обмоток шагового двигателя РХХ."] },
+  { name: "Неисправность 1-го лямбда-зонда (B1S1)", steps: ["Проверьте время отклика Rich↔Lean в Mode $05 (норма < 120 мс).", "Проверьте цепь подогрева датчика кислорода B1S1 и наличие опорного напряжения 0.45В."] },
+  { name: "Неисправность 2-го лямбда-зонда (B1S2)", steps: ["Проверьте сигнал диагностического датчика после катализатора (на прогретом исправном авто он должен держаться в районе 0.6–0.75В).", "Проверьте целостность проводки и подогрева B1S2."] },
+  { name: "Снижение эффективности катализатора", steps: ["Сравните осциллограммы B1S1 и B1S2: если второй датчик повторяет синусоиду первого, соты катализатора выгорели.", "Осмотрите соты каталитического нейтрализатора эндоскопом."] },
+  { name: "Забит катализатор / высокое противодавление", steps: ["Выкрутите первый лямбда-зонд и замерьте противодавление выхлопа манометром (на ХХ должно быть < 0.2 бар).", "Проверьте катализатор на оплавление или разрушение сот."] },
+  { name: "Клапан EGR заклинил в открытом положении", steps: ["Заглушите канал EGR тестовой пластиной: если холостой ход выровнялся и STFT вернулся в 0%, клапан требует чистки или замены."] },
+  { name: "Клапан EGR заклинил в закрытом положении", steps: ["Проверьте вакуумное/электрическое управление клапаном EGR и чистоту каналов рециркуляции во впускном коллекторе."] },
+  { name: "Перегрев двигателя / отказ вентилятора", steps: ["Проверьте уровень антифриза, работу вентилятора радиатора и предохранитель/реле его включения.", "Проверьте чистоту сот радиатора и открытие большого круга термостата."] },
+  { name: "Термостат заклинил в открытом положении", steps: ["На холодном пуске потрогайте верхний патрубок радиатора: если он теплеет сразу вместе с мотором — замените термостат."] },
+  { name: "Неисправность датчика температуры воздуха (IAT)", steps: ["Сравните показания PID 0x0F (IAT) и PID 0x05 (ECT) на полностью остывшем двигателе — они должны совпадать с уличной температурой."] },
+  { name: "Сбой датчика детонации / постоянный откат УОЗ", steps: ["Проверьте момент затяжки датчика детонации на блоке цилиндров и отсутствие трещин на его корпусе.", "Проверьте качество топлива (октановое число) и экранированный провод датчика."] }
 ];
+
 async function pollApi() {
   try {
-    // Вместо const r = await fetch('/api/diag'); const d = await r.json(); вставь:
+    const r = await fetch('/api/diag');
+    // Заглушка данных на 24 класса для предпросмотра в браузере:
     const d = {
-    hasLink: true,
-    bestClass: 1,
-    dtcs: "P0301, P0300",
-    probs: [0.002, 0.964, 0.015, 0.001, 0.001, 0.005, 0.002, 0.001, 0.001, 0.002, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001],
-    pids: { rpm: 750, load: 39.0, ect: 92, stft1: 17.2, ltft1: 11.7, fuelPress: 360, mapKpa: 48, speed: 0, timing: 9.0, maf: 3.80, throttle: 16.5, misfire: 42 }
+      hasLink: true,
+      bestClass: 1,
+      vin: "1FA6P8CF5H5100001",
+      dtcs: "P0301, P0300",
+      modelSrc: "LittleFS (OTA)",
+      probs: [
+        0.002, // 0: Норма
+        0.914, // 1: Пропуски зажигания / износ свечи (лидер 91.4%)
+        0.042, // 2: Отказ катушки зажигания (4.2%)
+        0.015, // 3: Подсос воздуха (1.5%)
+        0.008, // 4: Утечка вакуума ВУТ (0.8%)
+        0.001, // 5: Перелив топлива
+        0.004, // 6: Забитые форсунки (0.4%)
+        0.003, // 7: Падение давления топлива (0.3%)
+        0.001, // 8: Завышенное давление топлива
+        0.002, // 9: ДМРВ занижает (0.2%)
+        0.001, // 10: ДМРВ завышает
+        0.001, // 11: Неисправность ДАД
+        0.001, // 12: Сбой ДПДЗ
+        0.001, // 13: Подклинивание РХХ
+        0.002, // 14: Неисправность B1S1 (0.2%)
+        0.001, // 15: Неисправность B1S2
+        0.001, // 16: Деградация катализатора
+        0.000, // 17: Забит катализатор
+        0.000, // 18: EGR открыт
+        0.000, // 19: EGR закрыт
+        0.000, // 20: Перегрев двигателя
+        0.000, // 21: Термостат открыт
+        0.000, // 22: Неисправность IAT
+        0.000  // 23: Сбой датчика детонации
+      ],
+      pids: {
+        rpm: 750,
+        load: 39.0,
+        ect: 92,
+        stft1: 17.2,
+        ltft1: 11.7,
+        fuelPress: 360,
+        mapKpa: 48,
+        speed: 0,
+        timing: 9.0,
+        maf: 3.80,
+        throttle: 16.5,
+        misfire: 42
+      }
     };
-
     document.getElementById('linkState').textContent = d.hasLink ? '● STM32 ONLINE' : '○ Опрос STM32...';
+    document.getElementById('modelSrcBadge').textContent = `Модель: ${d.modelSrc}`;
+
     const vc = document.getElementById('verdictCard');
     vc.className = 'card ' + (d.bestClass === 0 ? 'verdict-ok' : 'verdict-fault');
+    const bestInfo = DIAG_KB[d.bestClass] || { name: "Неизвестно", steps: [] };
     const conf = (d.probs[d.bestClass] * 100).toFixed(1);
-    document.getElementById('verdictText').textContent = `${LABELS[d.bestClass]} (${conf}%)`;
-    document.getElementById('dtcText').textContent = `Активные ошибки (Service 03): ${d.dtcs}`;
 
-    let probsHtml = '';
-    for (let i = 0; i < LABELS.length; i++) {
-      const pct = (d.probs[i] * 100).toFixed(1);
-      const cls = (i === d.bestClass) ? (i === 0 ? 'top' : 'fault') : '';
-      probsHtml += `<div class="bar-row"><div class="bar-label"><span>${LABELS[i]}</span><b>${pct}%</b></div><div class="bar-bg"><div class="bar-fill ${cls}" style="width:${pct}%"></div></div></div>`;
-    }
-    document.getElementById('probsBox').innerHTML = probsHtml;
+    document.getElementById('verdictText').textContent = `${bestInfo.name} (${conf}%)`;
+    document.getElementById('metaText').textContent = `VIN: ${d.vin}  •  Активные ошибки (Service 03): ${d.dtcs}`;
+    document.getElementById('recBox').innerHTML = `<b>Рекомендации по проверке:</b><ul>` +
+      bestInfo.steps.map(s => `<li>${s}</li>`).join('') + `</ul>`;
+
+    const ranked = d.probs.map((p, idx) => ({ idx, p })).sort((a, b) => b.p - a.p).slice(0, 10);
+    document.getElementById('probsBox').innerHTML = ranked.map(item => {
+      const pct = (item.p * 100).toFixed(1);
+      const cls = (item.idx === d.bestClass) ? (item.idx === 0 ? 'top' : 'fault') : '';
+      const label = DIAG_KB[item.idx] ? DIAG_KB[item.idx].name : `Класс #${item.idx}`;
+      return `<div class="bar-row"><div class="bar-label"><span>${label}</span><b>${pct}%</b></div><div class="bar-bg"><div class="bar-fill ${cls}" style="width:${pct}%"></div></div></div>`;
+    }).join('');
 
     const p = d.pids;
     const tiles = [
@@ -99,6 +185,27 @@ async function pollApi() {
     ).join('');
   } catch (e) {}
 }
+
+async function uploadModel() {
+  const inp = document.getElementById('modelFileInput');
+  const st = document.getElementById('otaStatus');
+  if (!inp.files || !inp.files[0]) {
+    st.textContent = 'Выберите файл model.bin!';
+    return;
+  }
+  const fd = new FormData();
+  fd.append('model', inp.files[0]);
+  st.textContent = 'Загрузка...';
+  try {
+    const r = await fetch('/api/upload_model', { method: 'POST', body: fd });
+    const res = await r.json();
+    st.textContent = res.msg;
+    pollApi();
+  } catch (e) {
+    st.textContent = 'Ошибка загрузки по Wi-Fi';
+  }
+}
+
 setInterval(pollApi, 600);
 pollApi();
 </script>
