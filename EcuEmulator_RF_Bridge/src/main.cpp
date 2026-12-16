@@ -81,22 +81,47 @@ class ElmBleServerCallbacks : public NimBLEServerCallbacks {
     void onConnect(NimBLEServer*, NimBLEConnInfo&) override {
         bleConnected = true;
     }
-    void onDisconnect(NimBLEServer* s, NimBLEConnInfo&, int) override {
+    void onDisconnect(NimBLEServer*, NimBLEConnInfo&, int) override {
         bleConnected = false;
-        s->getAdvertising()->start();
+        NimBLEDevice::startAdvertising();
     }
+
 };
 
 class ElmBleWriteCallbacks : public NimBLECharacteristicCallbacks {
     void onWrite(NimBLECharacteristic* pChar, NimBLEConnInfo&) override {
-        NimBLEAttValue rxVal = pChar->getValue();
-        if (rxVal.length() > 0) {
+        std::string rxVal = pChar->getValue();
+        if (!rxVal.empty()) {
             currentRoute = ActiveRoute::Elm327;
-            Serial1.write(rxVal.data(), rxVal.length());
+            Serial1.write(reinterpret_cast<const uint8_t*>(rxVal.data()), rxVal.size());
         }
     }
 };
 
+void initBleElm327() {
+    NimBLEDevice::init("ECU-Emulator-BLE");
+    pBleServer = NimBLEDevice::createServer();
+    pBleServer->setCallbacks(new ElmBleServerCallbacks());
+
+    NimBLEService* pService = pBleServer->createService(ELM_SERVICE_UUID);
+    pBleNotifyChar = pService->createCharacteristic(
+        ELM_CHAR_NOTIFY_UUID,
+        NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY
+    );
+
+    NimBLECharacteristic* pWriteChar = pService->createCharacteristic(
+        ELM_CHAR_WRITE_UUID,
+        NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR
+    );
+    pWriteChar->setCallbacks(new ElmBleWriteCallbacks());
+
+    pService->start();
+
+    NimBLEAdvertising* pAdv = NimBLEDevice::getAdvertising();
+    pAdv->addServiceUUID(ELM_SERVICE_UUID);
+    pAdv->setName("ECU-Emulator-BLE");
+    pAdv->start();
+}
 
 void updateOledDisplay() {
     u8g2.clearBuffer();
@@ -154,29 +179,6 @@ void initWiFi() {
     studioServer.setNoDelay(true);
     elmServer.begin();
     elmServer.setNoDelay(true);
-}
-
-void initBleElm327() {
-    NimBLEDevice::init("ECU-Emulator-BLE");
-    pBleServer = NimBLEDevice::createServer();
-    pBleServer->setCallbacks(new ElmBleServerCallbacks());
-
-    NimBLEService* pService = pBleServer->createService(ELM_SERVICE_UUID);
-    pBleNotifyChar = pService->createCharacteristic(
-        ELM_CHAR_NOTIFY_UUID,
-        NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY
-    );
-
-    NimBLECharacteristic* pWriteChar = pService->createCharacteristic(
-        ELM_CHAR_WRITE_UUID,
-        NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR
-    );
-    pWriteChar->setCallbacks(new ElmBleWriteCallbacks());
-
-    pService->start();
-    NimBLEAdvertising* pAdv = NimBLEDevice::getAdvertising();
-    pAdv->addServiceUUID(ELM_SERVICE_UUID);
-    pAdv->start();
 }
 
 void initLoRa433() {
