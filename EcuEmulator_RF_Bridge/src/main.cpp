@@ -7,8 +7,9 @@
 #include <cstring>
 #include <cstdlib>
 #include <cstdio>
+#include <LittleFS.h>
 #include "model_data.h"
-
+#include "web_ui.h"
 // ============================================================================
 // 1. НАСТРОЙКИ WI-FI И UART ДЛЯ СВЯЗИ С STM32
 // ============================================================================
@@ -103,6 +104,9 @@ struct DiagTelemetry {
     // Параметры Service 05
     float s05O2Vmin     = 0.10f;
     float s05O2SwTime   = 72.0f;
+    float s05B1S2Vmin   = 0.58f;
+    float s05B1S2SwTime = 175.0f;
+    
     float histThr[WINDOW_SIZE] = {12.5f, 12.5f, 12.5f, 12.5f, 12.5f, 12.5f, 12.5f, 12.5f};
 
     // Параметры Service 06
@@ -111,6 +115,9 @@ struct DiagTelemetry {
 
     // Коды ошибок Service 03
     char  dtcListStr[96] = "Нет активных DTC";
+
+    // Сервис 09
+    char  vinStr[24]    = "Не считан";
 
     // Скользящее окно для расчёта средних и пульсаций
     float histRpm[WINDOW_SIZE]  = {760, 760, 760, 760, 760, 760, 760, 760};
@@ -132,9 +139,11 @@ const char* const POLL_COMMANDS[] = {
     "01 04\r", "01 05\r", "01 06\r", "01 07\r",
     "01 0A\r", "01 0B\r", "01 0C\r", "01 0D\r",
     "01 0E\r", "01 0F\r", "01 10\r", "01 11\r",
-    "06 A2\r", "06 A3\r", "06 21\r", "03\r",
-    "05 07 01\r", "05 05 01\r", "03\r"
+    "06 A2\r", "06 A3\r", "06 21\r",
+    "05 07 01\r", "05 05 01\r", "05 07 02\r", "05 05 02\r",
+    "09 02\r", "03\r"
 };
+
 constexpr int POLL_CMD_COUNT = sizeof(POLL_COMMANDS) / sizeof(POLL_COMMANDS[0]);
 int      pollStep       = 0;
 uint32_t lastPollMs     = 0;
@@ -250,15 +259,24 @@ void ParseElmHexResponse(const char* resp) {
         }
     }
     // Ответ Service 05 (0x45): [0x45, TID, O2SensorID, RawVal]
-    else if (bytes[0] == 0x45 && bCount >= 4) {
+        else if (bytes[0] == 0x45 && bCount >= 4) {
         uint8_t tid = bytes[1];
+        uint8_t sensor = bytes[2];
         uint8_t raw = bytes[3];
-        if (tid == 0x07) {
-            diagState.s05O2Vmin = raw * 0.005f;
-        } else if (tid == 0x05) {
-            diagState.s05O2SwTime = raw * 4.0f;
+        if (sensor == 0x01) {
+            if (tid == 0x07) diagState.s05O2Vmin = raw * 0.005f;
+            else if (tid == 0x05) diagState.s05O2SwTime = raw * 4.0f;
+        } else if (sensor == 0x02) {
+            if (tid == 0x07) diagState.s05B1S2Vmin = raw * 0.005f;
+            else if (tid == 0x05) diagState.s05B1S2SwTime = raw * 4.0f;
         }
     }
+    // Сервис 09
+    else if (bytes[0] == 0x49 && bCount >= 20 && bytes[1] == 0x02) {
+        memcpy(diagState.vinStr, bytes + 3, 17);
+        diagState.vinStr[17] = '\0';
+    }
+
     // Ответ Service 06 (0x46): [0x46, MID, TID, UASID, ValHi, ValLo, MinHi, MinLo, MaxHi, MaxLo]
     else if (bytes[0] == 0x46 && bCount >= 10) {
         uint8_t mid = bytes[1];
@@ -293,135 +311,38 @@ void ParseElmHexResponse(const char* resp) {
 // ============================================================================
 // 6. ВЕБ-СТРАНИЦА ДИАГНОСТИКИ (HTML + JS В FLASH)
 // ============================================================================
-const char INDEX_HTML[] PROGMEM = R"rawliteral(
-<!DOCTYPE html>
-<html lang="ru">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>ECU AI Diagnostics — RF-Bridge</title>
-<style>
-  body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 16px; }
-  .wrap { max-width: 820px; margin: 0 auto; }
-  .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 16px; margin-bottom: 14px; }
-  .verdict-ok { border-color: #22c55e; background: rgba(34, 197, 94, 0.12); }
-  .verdict-fault { border-color: #ef4444; background: rgba(239, 68, 68, 0.14); }
-  h1 { font-size: 18px; margin: 0 0 12px 0; color: #38bdf8; display: flex; justify-content: space-between; }
-  .verdict-title { font-size: 20px; font-weight: 800; margin-bottom: 6px; }
-  .sub { font-size: 13px; color: #94a3b8; }
-  .bar-row { margin: 8px 0; }
-  .bar-label { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 3px; }
-  .bar-bg { background: #0f172a; height: 8px; border-radius: 4px; overflow: hidden; }
-  .bar-fill { height: 100%; background: #38bdf8; transition: width 0.25s; }
-  .bar-fill.top { background: #22c55e; }
-  .bar-fill.fault { background: #ef4444; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
-  .tile { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 10px; }
-  .tile-name { font-size: 11px; color: #94a3b8; }
-  .tile-val { font-size: 16px; font-weight: 700; font-family: monospace; margin-top: 3px; }
-</style>
-</head>
-<body>
-<div class="wrap">
-  <h1><span>🧠 TinyML Автодиагностика ЭБУ</span><span id="linkState" class="sub">Ожидание STM32...</span></h1>
-  <div id="verdictCard" class="card">
-    <div id="verdictText" class="verdict-title">Анализ потока данных...</div>
-    <div id="dtcText" class="sub">DTC: —</div>
-  </div>
-  <div class="card">
-    <div class="sub" style="margin-bottom:8px; font-weight:700;">Вероятности состояний (TinyML MLP)</div>
-    <div id="probsBox"></div>
-  </div>
-  <div class="card">
-    <div class="sub" style="margin-bottom:10px; font-weight:700;">Живые параметры двигателя (OBD-II)</div>
-    <div id="pidsGrid" class="grid"></div>
-  </div>
-</div>
-<script>
-const LABELS = [
-  "Норма (Двигатель исправен)",
-  "Пропуски зажигания / отказ свечи",
-  "Подсос воздуха (Бедная смесь)",
-  "Перелив топлива / форсунка",
-  "Неисправность ДМРВ (MAF)",
-  "Деградация катализатора",
-  "Неисправность лямбда-зонда B1S1",
-  "Неисправность термостата / перегрев",
-  "Падение давления топлива"
-];
-async function pollApi() {
-  try {
-    const r = await fetch('/api/diag');
-    const d = await r.json();
-    document.getElementById('linkState').textContent = d.hasLink ? '● STM32 ONLINE' : '○ Опрос STM32...';
-    const vc = document.getElementById('verdictCard');
-    vc.className = 'card ' + (d.bestClass === 0 ? 'verdict-ok' : 'verdict-fault');
-    const conf = (d.probs[d.bestClass] * 100).toFixed(1);
-    document.getElementById('verdictText').textContent = `${LABELS[d.bestClass]} (${conf}%)`;
-    document.getElementById('dtcText').textContent = `Активные ошибки (Service 03): ${d.dtcs}`;
-
-    let probsHtml = '';
-    for (let i = 0; i < LABELS.length; i++) {
-      const pct = (d.probs[i] * 100).toFixed(1);
-      const cls = (i === d.bestClass) ? (i === 0 ? 'top' : 'fault') : '';
-      probsHtml += `<div class="bar-row"><div class="bar-label"><span>${LABELS[i]}</span><b>${pct}%</b></div><div class="bar-bg"><div class="bar-fill ${cls}" style="width:${pct}%"></div></div></div>`;
-    }
-    document.getElementById('probsBox').innerHTML = probsHtml;
-
-    const p = d.pids;
-    const tiles = [
-      ['Обороты (0x0C)', `${p.rpm.toFixed(0)} об/мин`],
-      ['Нагрузка (0x04)', `${p.load.toFixed(1)} %`],
-      ['Темп. ОЖ (0x05)', `${p.ect.toFixed(0)} °C`],
-      ['STFT B1 (0x06)', `${p.stft1.toFixed(1)} %`],
-      ['LTFT B1 (0x07)', `${p.ltft1.toFixed(1)} %`],
-      ['Давл. топл. (0x0A)', `${p.fuelPress.toFixed(0)} кПа`],
-      ['MAP впуск (0x0B)', `${p.mapKpa.toFixed(0)} кПа`],
-      ['Скорость (0x0D)', `${p.speed.toFixed(0)} км/ч`],
-      ['УОЗ (0x0E)', `${p.timing.toFixed(1)} °`],
-      ['MAF воздух (0x10)', `${p.maf.toFixed(2)} г/с`],
-      ['Дроссель (0x11)', `${p.throttle.toFixed(1)} %`],
-      ['Пропуски S06', `${p.misfire.toFixed(0)} шт.`]
-    ];
-    document.getElementById('pidsGrid').innerHTML = tiles.map(([n, v]) =>
-      `<div class="tile"><div class="tile-name">${n}</div><div class="tile-val">${v}</div></div>`
-    ).join('');
-  } catch (e) {}
-}
-setInterval(pollApi, 600);
-pollApi();
-</script>
-</body>
-</html>
-)rawliteral";
 
 void handleWebRoot() {
     webServer.send_P(200, "text/html", INDEX_HTML);
 }
 
 void handleApiDiag() {
-    char jsonBuf[1024];
-    snprintf(
-        jsonBuf, sizeof(jsonBuf),
-        "{\"hasLink\":%s,\"bestClass\":%d,\"dtcs\":\"%s\","
-        "\"probs\":[%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f],"
-        "\"pids\":{\"rpm\":%.1f,\"load\":%.1f,\"ect\":%.1f,\"stft1\":%.1f,\"ltft1\":%.1f,"
-        "\"fuelPress\":%.1f,\"mapKpa\":%.1f,\"speed\":%.1f,\"timing\":%.1f,\"maf\":%.2f,"
-        "\"throttle\":%.1f,\"misfire\":%.0f}}",
-        diagState.hasLink ? "true" : "false",
-        diagState.bestClass,
-        diagState.dtcListStr,
-        diagState.probs[0], diagState.probs[1], diagState.probs[2],
-        diagState.probs[3], diagState.probs[4], diagState.probs[5],
-        diagState.probs[6], diagState.probs[7], diagState.probs[8],
-        diagState.probs[9], diagState.probs[10], diagState.probs[11],
-        diagState.probs[12], diagState.probs[13], diagState.probs[14],
-        diagState.probs[15], diagState.probs[16], diagState.probs[17],
-        diagState.rpm, diagState.load, diagState.ect, diagState.stft1, diagState.ltft1,
-        diagState.fuelPress, diagState.mapKpa, diagState.speed, diagState.timing, diagState.maf,
-        diagState.throttle, diagState.s06MisfireMax
-    );
-    webServer.send(200, "application/json", jsonBuf);
+    String json = "{";
+    json += "\"hasLink\":" + String(diagState.hasLink ? "true" : "false") + ",";
+    json += "\"bestClass\":" + String(diagState.bestClass) + ",";
+    json += "\"vin\":\"" + String(diagState.vinStr) + "\",";
+    json += "\"dtcs\":\"" + String(diagState.dtcListStr) + "\",";
+    json += "\"modelSrc\":\"" + String(TinyDiagModel::loadedFromLittleFs ? "LittleFS (OTA)" : "Built-in Flash") + "\",";
+    json += "\"probs\":[";
+    for (int i = 0; i < TinyDiagModel::NUM_CLASSES; ++i) {
+        if (i > 0) json += ",";
+        json += String(diagState.probs[i], 4);
+    }
+    json += "],\"pids\":{";
+    json += "\"rpm\":" + String(diagState.rpm, 1) + ",";
+    json += "\"load\":" + String(diagState.load, 1) + ",";
+    json += "\"ect\":" + String(diagState.ect, 1) + ",";
+    json += "\"stft1\":" + String(diagState.stft1, 1) + ",";
+    json += "\"ltft1\":" + String(diagState.ltft1, 1) + ",";
+    json += "\"fuelPress\":" + String(diagState.fuelPress, 1) + ",";
+    json += "\"mapKpa\":" + String(diagState.mapKpa, 1) + ",";
+    json += "\"speed\":" + String(diagState.speed, 1) + ",";
+    json += "\"timing\":" + String(diagState.timing, 1) + ",";
+    json += "\"maf\":" + String(diagState.maf, 2) + ",";
+    json += "\"throttle\":" + String(diagState.throttle, 1) + ",";
+    json += "\"misfire\":" + String(diagState.s06MisfireMax, 0);
+    json += "}}";
+    webServer.send(200, "application/json", json);
 }
 
 // ============================================================================
@@ -495,6 +416,38 @@ void initWiFiAndWeb() {
 
     webServer.on("/", handleWebRoot);
     webServer.on("/api/diag", handleApiDiag);
+        // Загрузка нового файла весов model.bin через браузер (multipart/form-data)
+    webServer.on(
+        "/api/upload_model",
+        HTTP_POST,
+        []() {
+            webServer.send(200, "application/json",
+                           TinyDiagModel::loadedFromLittleFs
+                               ? "{\"ok\":true,\"msg\":\"Модель успешно обновлена в LittleFS!\"}"
+                               : "{\"ok\":false,\"msg\":\"Ошибка формата файла model.bin\"}");
+        },
+        []() {
+            HTTPUpload& upload = webServer.upload();
+            static std::vector<uint8_t> rxModel;
+            if (upload.status == UPLOAD_FILE_START) {
+                rxModel.clear();
+                rxModel.reserve(16384);
+            } else if (upload.status == UPLOAD_FILE_WRITE) {
+                if (rxModel.size() + upload.currentSize <= 32768) {
+                    rxModel.insert(rxModel.end(), upload.buf, upload.buf + upload.currentSize);
+                }
+            } else if (upload.status == UPLOAD_FILE_END) {
+                if (TinyDiagModel::LoadWeightsFromBuffer(rxModel.data(), rxModel.size())) {
+                    File f = LittleFS.open("/model.bin", "w");
+                    if (f) {
+                        f.write(rxModel.data(), rxModel.size());
+                        f.close();
+                    }
+                }
+                rxModel.clear();
+            }
+        }
+    );
     webServer.begin();
 }
 
@@ -533,6 +486,25 @@ void initLoRa433() {
     }
 }
 
+void initTinyMlStorage() {
+    TinyDiagModel::LoadDefaultWeights();
+    if (!LittleFS.begin(true)) {
+        Serial.println("[LittleFS] Mount failed, using built-in model");
+        return;
+    }
+    if (LittleFS.exists("/model.bin")) {
+        File f = LittleFS.open("/model.bin", "r");
+        if (f && f.size() > 0 && f.size() <= 32768) {
+            std::vector<uint8_t> buf(f.size());
+            f.read(buf.data(), buf.size());
+            if (TinyDiagModel::LoadWeightsFromBuffer(buf.data(), buf.size())) {
+                Serial.println("[TinyML] Loaded custom /model.bin from LittleFS");
+            }
+        }
+        if (f) f.close();
+    }
+}
+
 void setup() {
     Serial.begin(115200);
     Serial1.begin(STM32_BAUD, SERIAL_8N1, STM32_RX_PIN, STM32_TX_PIN);
@@ -540,7 +512,7 @@ void setup() {
     pinMode(VEXT_CTRL_PIN, OUTPUT);
     digitalWrite(VEXT_CTRL_PIN, LOW);
     delay(50);
-
+    initTinyMlStorage();
     u8g2.begin();
     updateOledDisplay();
 
