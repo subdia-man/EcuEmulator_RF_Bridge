@@ -421,6 +421,31 @@ void handleApiCmd() {
     webServer.send(200, "application/json", "{\"ok\":true}");
 }
 
+void handleDownloadCsv() {
+    flushTelemetryLogToFlash(); // Сбрасываем свежие данные из RAM перед скачиванием
+    if (!LittleFS.exists("/telemetry.csv")) {
+        webServer.send(200, "text/csv", CSV_HEADER);
+        return;
+    }
+    File f = LittleFS.open("/telemetry.csv", "r");
+    webServer.sendHeader("Content-Disposition", "attachment; filename=\"ecu_telemetry.csv\"");
+    webServer.streamFile(f, "text/csv");
+    f.close();
+}
+
+void handleClearCsv() {
+    logRamBuffer = "";
+    LittleFS.remove("/telemetry.csv");
+    LittleFS.remove("/telemetry_prev.csv");
+    webServer.send(200, "application/json", "{\"ok\":true,\"msg\":\"Лог телеметрии очищен\"}");
+}
+
+void handleToggleCsvRec() {
+    logRecording = !logRecording;
+    String resp = String("{\"ok\":true,\"recording\":") + (logRecording ? "true" : "false") + "}";
+    webServer.send(200, "application/json", resp);
+}
+
 void initWiFiAndWeb() {
     WiFi.mode(WIFI_STA);
     WiFi.begin(WIFI_STA_SSID, WIFI_STA_PASS);
@@ -476,6 +501,11 @@ void initWiFiAndWeb() {
             }
         }
     );
+
+    webServer.on("/api/telemetry.csv", HTTP_GET, handleDownloadCsv);
+    webServer.on("/api/clear_log", HTTP_POST, handleClearCsv);
+    webServer.on("/api/toggle_log", HTTP_POST, handleToggleCsvRec);
+
     webServer.begin();
     if (MDNS.begin("ecu-bridge")) {
         MDNS.addService("http", "tcp", 80);
@@ -535,6 +565,69 @@ void initTinyMlStorage() {
         }
         if (f) f.close();
     }
+}
+
+// ============================================================================
+// 8. ТЕЛЕМЕТРИЧЕСКИЙ РЕГИСТРАТОР ("ЧЁРНЫЙ ЯЩИК" В LITTLEFS -> CSV)
+// ============================================================================
+constexpr size_t MAX_CSV_LOG_BYTES = 256 * 1024; // Лимит 256 КБ (~1 час записи)
+const char* CSV_HEADER = "uptime_s;class_id;conf_pct;rpm;load;ect;stft1;ltft1;fuel_press;map_kpa;speed;timing;iat;maf;throttle;misfire_s06;dtcs\n";
+
+String   logRamBuffer;
+uint32_t lastLogSampleMs = 0;
+uint32_t lastLogFlushMs  = 0;
+bool     logRecording    = true;
+
+void flushTelemetryLogToFlash() {
+    if (logRamBuffer.length() == 0) return;
+
+    if (!LittleFS.exists("/telemetry.csv")) {
+        File f = LittleFS.open("/telemetry.csv", "w");
+        if (f) {
+            f.print(CSV_HEADER);
+            f.close();
+        }
+    } else {
+        File fCheck = LittleFS.open("/telemetry.csv", "r");
+        if (fCheck && fCheck.size() >= MAX_CSV_LOG_BYTES) {
+            fCheck.close();
+            LittleFS.remove("/telemetry_prev.csv");
+            LittleFS.rename("/telemetry.csv", "/telemetry_prev.csv");
+            File fNew = LittleFS.open("/telemetry.csv", "w");
+            if (fNew) {
+                fNew.print(CSV_HEADER);
+                fNew.close();
+            }
+        } else if (fCheck) {
+            fCheck.close();
+        }
+    }
+
+    File fApp = LittleFS.open("/telemetry.csv", "a");
+    if (fApp) {
+        fApp.print(logRamBuffer);
+        fApp.close();
+        logRamBuffer = "";
+    }
+}
+
+void appendTelemetrySample() {
+    if (!logRecording || !diagState.hasLink) return;
+
+    char line[220];
+    snprintf(
+        line, sizeof(line),
+        "%lu;%d;%.1f;%.0f;%.1f;%.0f;%.1f;%.1f;%.0f;%.0f;%.0f;%.1f;%.0f;%.2f;%.1f;%.0f;%s\n",
+        (unsigned long)(millis() / 1000),
+        diagState.bestClass,
+        diagState.probs[diagState.bestClass] * 100.0f,
+        diagState.rpm, diagState.load, diagState.ect,
+        diagState.stft1, diagState.ltft1, diagState.fuelPress,
+        diagState.mapKpa, diagState.speed, diagState.timing,
+        diagState.iat, diagState.maf, diagState.throttle,
+        diagState.s06MisfireMax, diagState.dtcListStr
+    );
+    logRamBuffer += line;
 }
 
 void setup() {
@@ -680,6 +773,15 @@ void loop() {
     if (millis() - lastOledMs >= 500) {
         lastOledMs = millis();
         updateOledDisplay();
+    }
+        // 7. Запись телеметрии в "чёрный ящик" (1 раз/сек в RAM, сброс во Flash раз в 15 сек)
+    if (millis() - lastLogSampleMs >= 1000) {
+        lastLogSampleMs = millis();
+        appendTelemetrySample();
+    }
+    if (millis() - lastLogFlushMs >= 15000) {
+        lastLogFlushMs = millis();
+        flushTelemetryLogToFlash();
     }
 }
 
