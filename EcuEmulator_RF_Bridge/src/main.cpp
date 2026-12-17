@@ -190,50 +190,100 @@ void RunTinyMlInference() {
     }
 
     float features[TinyDiagModel::INPUT_DIM] = {
-    loadSum / n, diagState.ect, diagState.stft1, diagState.ltft1, diagState.fuelPress,
-    mapSum / n, rpmSum / n, diagState.speed, diagState.timing, diagState.iat,
-    diagState.maf, thrSum / n,
-    (n > 1) ? (rpmMax - rpmMin) : 12.0f,
-    (n > 1) ? (loadMax - loadMin) : 1.0f,
-    (n > 1) ? (mapMax - mapMin) : 1.0f,
-    (n > 1) ? (thrMax - thrMin) : 0.2f,
-    diagState.s06MisfireMax, diagState.s06CatRatio,
-    diagState.s05O2Vmin, diagState.s05O2SwTime
+      loadSum / n,
+      diagState.ect,
+      diagState.stft1,
+      diagState.ltft1,
+      diagState.fuelPress,
+      mapSum / n,
+      rpmSum / n,
+      diagState.speed,
+      diagState.timing,
+      diagState.iat,
+      diagState.maf,
+      thrSum / n,
+      (n > 1) ? (rpmMax - rpmMin) : 12.0f,
+      (n > 1) ? (loadMax - loadMin) : 1.0f,
+      (n > 1) ? (mapMax - mapMin) : 1.0f,
+      (n > 1) ? (thrMax - thrMin) : 0.2f,
+      diagState.s06MisfireMax,
+      diagState.s06CatRatio,
+      diagState.s05O2Vmin,
+      diagState.s05O2SwTime,
+      diagState.s05B1S2Vmin,
+      diagState.s05B1S2SwTime
     };
-
 
     diagState.bestClass = TinyDiagModel::Predict(features, diagState.probs);
     diagState.lastUpdateMs = millis();
     diagState.hasLink = true;
 }
 
+int HexCharToVal(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
+}
+
 void ParseElmHexResponse(const char* resp) {
-    // Преобразуем ASCII HEX строку ("41 0C 0B 68") в массив байт
-    uint8_t bytes[48] = {0};
+    uint8_t bytes[64] = {0};
     int bCount = 0;
 
-    const char* p = resp;
-    while (*p && bCount < 48) {
-        while (*p == ' ' || *p == '\r' || *p == '\n' || *p == '>') p++;
-        if (!*p) break;
+    // Разбираем построчно (ответы OBD-II всегда начинаются с 0x41..0x4A)
+    const char* lineStart = resp;
+    while (*lineStart && bCount < 64) {
+        while (*lineStart == ' ' || *lineStart == '\r' || *lineStart == '\n' || *lineStart == '>') {
+            lineStart++;
+        }
+        if (!*lineStart) break;
 
-        // Пропускаем префиксы строк ISO-TP вида "0:", "1:", "2:"
-        if ((p[0] >= '0' && p[0] <= '9') && p[1] == ':') {
+        // Находим конец текущей строки
+        const char* lineEnd = lineStart;
+        while (*lineEnd && *lineEnd != '\r' && *lineEnd != '\n') {
+            lineEnd++;
+        }
+
+        // Пропускаем префикс многокадрового ISO-TP вида "0:", "1:", "2:"
+        const char* p = lineStart;
+        if ((p + 1 < lineEnd) && (p[0] >= '0' && p[0] <= '9') && p[1] == ':') {
             p += 2;
-            continue;
         }
 
-        char* endPtr = nullptr;
-        long val = strtol(p, &endPtr, 16);
-        if (endPtr == p) {
-            // Не HEX-токен (например, "NO DATA" или "014") — пропускаем до пробела
-            while (*p && *p != ' ' && *p != '\r' && *p != '\n') p++;
-            continue;
+        // Читаем пары HEX-символов независимо от наличия пробелов ("41 0C 0B 68" и "410C0B68")
+        uint8_t lineBytes[48] = {0};
+        int lineByteCnt = 0;
+        bool validHexLine = true;
+
+        while (p < lineEnd && lineByteCnt < 48) {
+            while (p < lineEnd && *p == ' ') p++;
+            if (p >= lineEnd) break;
+
+            int hi = HexCharToVal(*p);
+            int lo = (p + 1 < lineEnd) ? HexCharToVal(*(p + 1)) : -1;
+            if (hi >= 0 && lo >= 0) {
+                lineBytes[lineByteCnt++] = static_cast<uint8_t>((hi << 4) | lo);
+                p += 2;
+            } else {
+                // Строка не является HEX-ответом (например, "NO DATA", "OK", "014", "SEARCHING...")
+                validHexLine = false;
+                break;
+            }
         }
-        if (endPtr - p == 2) {
-            bytes[bCount++] = static_cast<uint8_t>(val & 0xFF);
+
+        // Берём только строки положительного ответа OBD-II (0x41..0x4A), игнорируя эхо запроса (0x01..0x0A)
+        if (validHexLine && lineByteCnt >= 2 && lineBytes[0] >= 0x41 && lineBytes[0] <= 0x4A) {
+            for (int i = 0; i < lineByteCnt && bCount < 64; ++i) {
+                bytes[bCount++] = lineBytes[i];
+            }
+        } else if (validHexLine && bCount > 0 && lineByteCnt > 0) {
+            // Продолжение многокадрового ответа (строки 1:, 2: без повторения 0x49/0x43)
+            for (int i = 0; i < lineByteCnt && bCount < 64; ++i) {
+                bytes[bCount++] = lineBytes[i];
+            }
         }
-        p = endPtr;
+
+        lineStart = lineEnd;
     }
 
     if (bCount < 2) return;
@@ -260,25 +310,6 @@ void ParseElmHexResponse(const char* resp) {
             default: break;
         }
     }
-    // Ответ Service 05 (0x45): [0x45, TID, O2SensorID, RawVal]
-        else if (bytes[0] == 0x45 && bCount >= 4) {
-        uint8_t tid = bytes[1];
-        uint8_t sensor = bytes[2];
-        uint8_t raw = bytes[3];
-        if (sensor == 0x01) {
-            if (tid == 0x07) diagState.s05O2Vmin = raw * 0.005f;
-            else if (tid == 0x05) diagState.s05O2SwTime = raw * 4.0f;
-        } else if (sensor == 0x02) {
-            if (tid == 0x07) diagState.s05B1S2Vmin = raw * 0.005f;
-            else if (tid == 0x05) diagState.s05B1S2SwTime = raw * 4.0f;
-        }
-    }
-    // Сервис 09
-    else if (bytes[0] == 0x49 && bCount >= 20 && bytes[1] == 0x02) {
-        memcpy(diagState.vinStr, bytes + 3, 17);
-        diagState.vinStr[17] = '\0';
-    }
-
     // Ответ Service 06 (0x46): [0x46, MID, TID, UASID, ValHi, ValLo, MinHi, MinLo, MaxHi, MaxLo]
     else if (bytes[0] == 0x46 && bCount >= 10) {
         uint8_t mid = bytes[1];
@@ -292,7 +323,25 @@ void ParseElmHexResponse(const char* resp) {
             diagState.s06CatRatio = static_cast<float>(val) / static_cast<float>(maxLim);
         }
     }
-        // Ответ Service 03 (0x43): [0x43, Count, DTC1_Hi, DTC1_Lo, ...]
+    // Ответ Service 05 (0x45): [0x45, TID, O2SensorID, RawVal]
+    else if (bytes[0] == 0x45 && bCount >= 4) {
+        uint8_t tid = bytes[1];
+        uint8_t sensor = bytes[2];
+        uint8_t raw = bytes[3];
+        if (sensor == 0x01) {
+            if (tid == 0x07) diagState.s05O2Vmin = raw * 0.005f;
+            else if (tid == 0x05) diagState.s05O2SwTime = raw * 4.0f;
+        } else if (sensor == 0x02) {
+            if (tid == 0x07) diagState.s05B1S2Vmin = raw * 0.005f;
+            else if (tid == 0x05) diagState.s05B1S2SwTime = raw * 4.0f;
+        }
+    }
+    // Ответ Service 09 (0x49): [0x49, 0x02, 0x01, ...17 байт VIN...]
+    else if (bytes[0] == 0x49 && bCount >= 20 && bytes[1] == 0x02) {
+        memcpy(diagState.vinStr, bytes + 3, 17);
+        diagState.vinStr[17] = '\0';
+    }
+    // Ответ Service 03 (0x43): [0x43, Count, DTC1_Hi, DTC1_Lo, ...]
     else if (bytes[0] == 0x43 && bCount >= 2) {
         uint8_t cnt = bytes[1];
         if (cnt == 0) {
@@ -718,38 +767,50 @@ void loop() {
         pollStep = (pollStep + 1) % POLL_CMD_COUNT;
     }
 
-        // 3. Обработка ответов от STM32 (собираем полный ответ до '>' или паузы 3 мс)
+    // 4. Приём байтов от STM32 (Serial1)
     if (Serial1.available()) {
-        uint8_t uartLineBuf[128];
-        uint16_t uartLineLen = 0;
-        uint32_t lastRxByteUs = micros();
+        uint8_t rxBuf[128];
+        int rxLen = Serial1.read(rxBuf, sizeof(rxBuf));
+        if (rxLen > 0) {
+            if (bgPollActive && !externalBusy) {
+                for (int i = 0; i < rxLen; ++i) {
+                    char c = static_cast<char>(rxBuf[i]);
+                    if (c == '>') {
+                        bgLineBuf[bgLineLen] = '\0';
+                        ParseElmHexResponse(bgLineBuf);
+                        bgPollActive = false;
+                        pollStep = (pollStep + 1) % POLL_CMD_COUNT;
 
-        while (uartLineLen < sizeof(uartLineBuf) && (micros() - lastRxByteUs) < 3000) {
-            if (Serial1.available()) {
-                uint8_t b = Serial1.read();
-                uartLineBuf[uartLineLen++] = b;
-                lastRxByteUs = micros();
-                if (currentRoute == ActiveRoute::Elm327 && b == '>') {
-                    break;
+                        // В конце полного круга опроса обновляем окно и запускаем нейросеть
+                        if (pollStep == 0) {
+                            diagState.histRpm[diagState.histIdx]  = diagState.rpm;
+                            diagState.histLoad[diagState.histIdx] = diagState.load;
+                            diagState.histMap[diagState.histIdx]  = diagState.mapKpa;
+                            diagState.histThr[diagState.histIdx]  = diagState.throttle;
+                            diagState.histIdx = (diagState.histIdx + 1) % WINDOW_SIZE;
+                            if (diagState.histCount < WINDOW_SIZE) diagState.histCount++;
+
+                            RunTinyMlInference();
+                        }
+                        break;
+                    } else if (bgLineLen < static_cast<int>(sizeof(bgLineBuf)) - 1) {
+                        bgLineBuf[bgLineLen++] = c;
+                    }
                 }
-            }
-        }
-
-        if (uartLineLen > 0) {
-            if (currentRoute == ActiveRoute::Studio && studioClient && studioClient.connected()) {
-                studioClient.write(uartLineBuf, uartLineLen);
+            } else if (currentRoute == ActiveRoute::Studio && studioClient && studioClient.connected()) {
+                studioClient.write(rxBuf, rxLen);
             } else {
                 if (elmClient && elmClient.connected()) {
-                    elmClient.write(uartLineBuf, uartLineLen);
+                    elmClient.write(rxBuf, rxLen);
                 }
-                                if (bleConnected && pBleNotifyChar) {
-                    int maxChunk = (negotiatedMtu > 23) ? (negotiatedMtu - 3) : 20;
+                if (bleConnected && pBleNotifyChar) {
                     int offset = 0;
-                    while (offset < uartLineLen) {
-                        int chunk = min(maxChunk, (int)(uartLineLen - offset));
-                        pBleNotifyChar->notify(uartLineBuf + offset, chunk);
+                    while (offset < rxLen) {
+                        int chunk = min(20, rxLen - offset);
+                        pBleNotifyChar->setValue(rxBuf + offset, chunk);
+                        pBleNotifyChar->notify();
                         offset += chunk;
-                        if (offset < uartLineLen) delay(10);
+                        delay(4);
                     }
                 }
             }
