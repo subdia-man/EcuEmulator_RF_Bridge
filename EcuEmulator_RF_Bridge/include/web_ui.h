@@ -410,7 +410,7 @@ const DIAG_KB = [
   { name: "Сбой датчика детонации / постоянный откат УОЗ", steps: ["Проверьте момент затяжки датчика детонации на блоке цилиндров и отсутствие трещин на его корпусе.", "Проверьте качество топлива (октановое число) и экранированный провод датчика."] }
 ];
 
-const SCOPE_MAX = 90;
+const SCOPE_MAX = 250;
 const scopeHist = { rpm: [], load: [], mapKpa: [], stft1: [] };
 const scopeEnabled = { rpm: true, load: true, mapKpa: true, stft1: true };
 let scopePaused = false;
@@ -1280,7 +1280,7 @@ window.addEventListener('DOMContentLoaded', () => {
   drawLcdPreview();
 });
 
-setInterval(pollApi, 600);
+setInterval(pollApi, 120);
 pollApi();
 </script>
 </body>
