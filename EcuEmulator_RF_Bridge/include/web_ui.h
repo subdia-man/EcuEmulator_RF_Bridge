@@ -424,11 +424,19 @@ const CH_META = {
 };
 
 const MAKE_NAMES = {
-  1: 'Chevrolet', 2: 'Ford', 3: 'GM', 4: 'Chrysler', 5: 'Toyota',
-  6: 'Honda', 7: 'Nissan', 8: 'Hyundai', 9: 'Kia', 10: 'Mazda',
-  11: 'Mitsubishi', 12: 'Changan', 13: 'Geely', 14: 'Chery', 15: 'Haval',
-  16: 'VW', 17: 'Audi', 18: 'BMW', 19: 'Mercedes', 20: 'Skoda',
-  21: 'Renault', 22: 'Peugeot', 23: 'Lada (ВАЗ)', 24: 'UAZ', 25: 'GAZ',
+  0: 'Ferrari',
+  1: 'VAG',
+  2: 'Ford',
+  3: 'Lada (ВАЗ)',
+  4: 'Hyundai / Kia',
+  5: 'Toyota / Lexus',
+  6: 'Renault / Nissan',
+  7: 'Chevrolet / Opel',
+  8: 'Mazda',
+  9: 'Chery / Omoda',
+  10: 'Geely',
+  11: 'Haval / GW',
+  12: 'Changan',
   255: 'Generic'
 };
 
@@ -457,8 +465,9 @@ async function loadFlashSlots() {
     gridEl.innerHTML = data.slots.map(s => {
       const make = MAKE_NAMES[s.makeCode] || `ID 0x${s.makeCode.toString(16).toUpperCase()}`;
       const title = `${make} ${s.model}`.trim();
-      return `<button type="button" class="rem-btn" onclick="sendRemoteCmd(0x01, ${s.idx}, 'Загрузка слота #${s.idx} (${title})')">
-        <div>📁 #${s.idx} • ${title}</div>
+      const displayNum = s.idx + 1;
+      return `<button type="button" class="rem-btn" onclick="sendRemoteCmd(0x01, ${s.idx}, 'Загрузка слота #${displayNum} (${title})')">
+        <div>📁 #${displayNum} • ${title}</div>
         <div style="font-size:11px; color:#94a3b8; margin-top:4px;">UID: ${s.uid}</div>
       </button>`;
     }).join('');
