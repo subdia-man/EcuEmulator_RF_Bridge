@@ -12,6 +12,7 @@
 #include <ESPmDNS.h>
 #include "model_data.h"
 #include "web_ui.h"
+#include "elm_parser.h"
 // ============================================================================
 // 1. НАСТРОЙКИ WI-FI И UART ДЛЯ СВЯЗИ С STM32
 // ============================================================================
@@ -91,54 +92,6 @@ void IRAM_ATTR onLoraDio1() {
 // ============================================================================
 // 5. ФОНОВЫЙ СБОРЩИК ДАННЫХ С STM32 И ДВИЖОК TINYML
 // ============================================================================
-constexpr int WINDOW_SIZE = 8;
-
-struct DiagTelemetry {
-    // Текущие физические значения PID
-    float load        = 24.0f;
-    float ect         = 90.0f;
-    float stft1       = 0.0f;
-    float ltft1       = 0.0f;
-    float fuelPress   = 360.0f;
-    float mapKpa      = 33.0f;
-    float rpm         = 760.0f;
-    float speed       = 0.0f;
-    float timing      = 6.5f;
-    float iat         = 32.0f;
-    float maf         = 2.7f;
-    float throttle    = 12.5f;
-    // Параметры Service 05
-    float s05O2Vmin     = 0.10f;
-    float s05O2SwTime   = 72.0f;
-    float s05B1S2Vmin   = 0.58f;
-    float s05B1S2SwTime = 175.0f;
-    
-    float histThr[WINDOW_SIZE] = {12.5f, 12.5f, 12.5f, 12.5f, 12.5f, 12.5f, 12.5f, 12.5f};
-
-    // Параметры Service 06
-    float s06MisfireMax = 0.0f;
-    float s06CatRatio   = 0.35f;
-
-    // Коды ошибок Service 03
-    char  dtcListStr[96] = "Нет активных DTC";
-
-    // Сервис 09
-    char  vinStr[24]    = "Не считан";
-
-    // Скользящее окно для расчёта средних и пульсаций
-    float histRpm[WINDOW_SIZE]  = {760, 760, 760, 760, 760, 760, 760, 760};
-    float histLoad[WINDOW_SIZE] = {24, 24, 24, 24, 24, 24, 24, 24};
-    float histMap[WINDOW_SIZE]  = {33, 33, 33, 33, 33, 33, 33, 33};
-    int   histIdx   = 0;
-    int   histCount = 0;
-
-    // Результат работы нейросети
-    int   bestClass = 0;
-    float probs[TinyDiagModel::NUM_CLASSES] = {1.0f};
-    uint32_t lastUpdateMs = 0;
-    bool  hasLink = false;
-};
-
 DiagTelemetry diagState;
 
 const char* const POLL_COMMANDS[] = {
@@ -156,12 +109,6 @@ uint32_t lastPollMs     = 0;
 bool     bgPollActive   = false;
 char     bgLineBuf[192] = {0};
 int      bgLineLen      = 0;
-
-void DecodeDtcWord(uint16_t w, char out[6]) {
-    const char sysChars[4] = {'P', 'C', 'B', 'U'};
-    out[0] = sysChars[(w >> 14) & 0x03];
-    snprintf(out + 1, 5, "%01X%01X%01X%01X", (w >> 12) & 0x03, (w >> 8) & 0x0F, (w >> 4) & 0x0F, w & 0x0F);
-}
 
 void RunTinyMlInference() {
 
@@ -221,146 +168,6 @@ void RunTinyMlInference() {
     diagState.bestClass = TinyDiagModel::Predict(features, diagState.probs);
     diagState.lastUpdateMs = millis();
     diagState.hasLink = true;
-}
-
-int HexCharToVal(char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    return -1;
-}
-
-void ParseElmHexResponse(const char* resp) {
-    uint8_t bytes[64] = {0};
-    int bCount = 0;
-
-    // Разбираем построчно (ответы OBD-II всегда начинаются с 0x41..0x4A)
-    const char* lineStart = resp;
-    while (*lineStart && bCount < 64) {
-        while (*lineStart == ' ' || *lineStart == '\r' || *lineStart == '\n' || *lineStart == '>') {
-            lineStart++;
-        }
-        if (!*lineStart) break;
-
-        // Находим конец текущей строки
-        const char* lineEnd = lineStart;
-        while (*lineEnd && *lineEnd != '\r' && *lineEnd != '\n') {
-            lineEnd++;
-        }
-
-        // Пропускаем префикс многокадрового ISO-TP вида "0:", "1:", "2:"
-        const char* p = lineStart;
-        if ((p + 1 < lineEnd) && (p[0] >= '0' && p[0] <= '9') && p[1] == ':') {
-            p += 2;
-        }
-
-        // Читаем пары HEX-символов независимо от наличия пробелов ("41 0C 0B 68" и "410C0B68")
-        uint8_t lineBytes[48] = {0};
-        int lineByteCnt = 0;
-        bool validHexLine = true;
-
-        while (p < lineEnd && lineByteCnt < 48) {
-            while (p < lineEnd && *p == ' ') p++;
-            if (p >= lineEnd) break;
-
-            int hi = HexCharToVal(*p);
-            int lo = (p + 1 < lineEnd) ? HexCharToVal(*(p + 1)) : -1;
-            if (hi >= 0 && lo >= 0) {
-                lineBytes[lineByteCnt++] = static_cast<uint8_t>((hi << 4) | lo);
-                p += 2;
-            } else {
-                // Строка не является HEX-ответом (например, "NO DATA", "OK", "014", "SEARCHING...")
-                validHexLine = false;
-                break;
-            }
-        }
-
-        // Берём только строки положительного ответа OBD-II (0x41..0x4A), игнорируя эхо запроса (0x01..0x0A)
-        if (validHexLine && lineByteCnt >= 2 && lineBytes[0] >= 0x41 && lineBytes[0] <= 0x4A) {
-            for (int i = 0; i < lineByteCnt && bCount < 64; ++i) {
-                bytes[bCount++] = lineBytes[i];
-            }
-        } else if (validHexLine && bCount > 0 && lineByteCnt > 0) {
-            // Продолжение многокадрового ответа (строки 1:, 2: без повторения 0x49/0x43)
-            for (int i = 0; i < lineByteCnt && bCount < 64; ++i) {
-                bytes[bCount++] = lineBytes[i];
-            }
-        }
-
-        lineStart = lineEnd;
-    }
-
-    if (bCount < 2) return;
-
-    // Ответ Service 01 (0x41)
-    if (bytes[0] == 0x41 && bCount >= 3) {
-        uint8_t pid = bytes[1];
-        uint8_t A = bytes[2];
-        uint8_t B = (bCount >= 4) ? bytes[3] : 0;
-
-        switch (pid) {
-            case 0x04: diagState.load = (A * 100.0f) / 255.0f; break;
-            case 0x05: diagState.ect = static_cast<float>(A) - 40.0f; break;
-            case 0x06: diagState.stft1 = ((static_cast<float>(A) - 128.0f) * 100.0f) / 128.0f; break;
-            case 0x07: diagState.ltft1 = ((static_cast<float>(A) - 128.0f) * 100.0f) / 128.0f; break;
-            case 0x0A: diagState.fuelPress = static_cast<float>(A) * 3.0f; break;
-            case 0x0B: diagState.mapKpa = static_cast<float>(A); break;
-            case 0x0C: diagState.rpm = ((static_cast<uint16_t>(A) << 8) | B) / 4.0f; break;
-            case 0x0D: diagState.speed = static_cast<float>(A); break;
-            case 0x0E: diagState.timing = (static_cast<float>(A) / 2.0f) - 64.0f; break;
-            case 0x0F: diagState.iat = static_cast<float>(A) - 40.0f; break;
-            case 0x10: diagState.maf = ((static_cast<uint16_t>(A) << 8) | B) / 100.0f; break;
-            case 0x11: diagState.throttle = (A * 100.0f) / 255.0f; break;
-            default: break;
-        }
-    }
-    // Ответ Service 06 (0x46): [0x46, MID, TID, UASID, ValHi, ValLo, MinHi, MinLo, MaxHi, MaxLo]
-    else if (bytes[0] == 0x46 && bCount >= 10) {
-        uint8_t mid = bytes[1];
-        uint16_t val = (static_cast<uint16_t>(bytes[4]) << 8) | bytes[5];
-        uint16_t maxLim = (static_cast<uint16_t>(bytes[8]) << 8) | bytes[9];
-
-        if (mid >= 0xA2 && mid <= 0xA5) {
-            if (mid == 0xA2) diagState.s06MisfireMax = static_cast<float>(val);
-            else if (val > diagState.s06MisfireMax) diagState.s06MisfireMax = static_cast<float>(val);
-        } else if (mid == 0x21 && maxLim > 0) {
-            diagState.s06CatRatio = static_cast<float>(val) / static_cast<float>(maxLim);
-        }
-    }
-    // Ответ Service 05 (0x45): [0x45, TID, O2SensorID, RawVal]
-    else if (bytes[0] == 0x45 && bCount >= 4) {
-        uint8_t tid = bytes[1];
-        uint8_t sensor = bytes[2];
-        uint8_t raw = bytes[3];
-        if (sensor == 0x01) {
-            if (tid == 0x07) diagState.s05O2Vmin = raw * 0.005f;
-            else if (tid == 0x05) diagState.s05O2SwTime = raw * 4.0f;
-        } else if (sensor == 0x02) {
-            if (tid == 0x07) diagState.s05B1S2Vmin = raw * 0.005f;
-            else if (tid == 0x05) diagState.s05B1S2SwTime = raw * 4.0f;
-        }
-    }
-    // Ответ Service 09 (0x49): [0x49, 0x02, 0x01, ...17 байт VIN...]
-    else if (bytes[0] == 0x49 && bCount >= 20 && bytes[1] == 0x02) {
-        memcpy(diagState.vinStr, bytes + 3, 17);
-        diagState.vinStr[17] = '\0';
-    }
-    // Ответ Service 03 (0x43): [0x43, Count, DTC1_Hi, DTC1_Lo, ...]
-    else if (bytes[0] == 0x43 && bCount >= 2) {
-        uint8_t cnt = bytes[1];
-        if (cnt == 0) {
-            strcpy(diagState.dtcListStr, "Нет активных DTC");
-        } else {
-            diagState.dtcListStr[0] = '\0';
-            for (uint8_t i = 0; i < cnt && (2 + i * 2 + 1) < bCount; ++i) {
-                uint16_t w = (static_cast<uint16_t>(bytes[2 + i * 2]) << 8) | bytes[2 + i * 2 + 1];
-                char code[6];
-                DecodeDtcWord(w, code);
-                if (i > 0) strncat(diagState.dtcListStr, ", ", sizeof(diagState.dtcListStr) - strlen(diagState.dtcListStr) - 1);
-                strncat(diagState.dtcListStr, code, sizeof(diagState.dtcListStr) - strlen(diagState.dtcListStr) - 1);
-            }
-        }
-    }
 }
 
 // ============================================================================
@@ -755,7 +562,7 @@ void OnRemoteElmNotify(NimBLERemoteCharacteristic*, uint8_t* pData, size_t lengt
             if (elmInitStep < ELM_INIT_COUNT) {
                 elmInitStep++; // Завершён очередной шаг AT-инициализации адаптера
             } else {
-                ParseElmHexResponse(bgLineBuf);
+                ParseElmHexResponse(bgLineBuf, diagState);
                 pollStep = (pollStep + 1) % POLL_CMD_COUNT;
                 if (pollStep == 0) {
                     diagState.histRpm[diagState.histIdx]  = diagState.rpm;
@@ -1022,7 +829,7 @@ void loop() {
                     char c = static_cast<char>(rxBuf[i]);
                     if (c == '>') {
                         bgLineBuf[bgLineLen] = '\0';
-                        ParseElmHexResponse(bgLineBuf);
+                        ParseElmHexResponse(bgLineBuf, diagState);
                         bgPollActive = false;
                         pollStep = (pollStep + 1) % POLL_CMD_COUNT;
 
