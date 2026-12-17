@@ -47,6 +47,51 @@
   .rem-btn.success { border-color: #22c55e; color: #86efac; background: rgba(34, 197, 94, 0.1); }
   .rem-btn.warn { border-color: #f59e0b; color: #fcd34d; background: rgba(245, 158, 11, 0.1); }
 
+  .lcd-toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 10px; }
+  .lcd-field { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: #94a3b8; }
+  .lcd-field select, .lcd-field input { background: #0f172a; border: 1px solid #334155; color: #f8fafc; padding: 6px 8px; border-radius: 6px; font-size: 12px; }
+  .lcd-stage { background: #060911; border: 1px solid #334155; border-radius: 10px; padding: 16px; display: flex; justify-content: center; align-items: center; overflow: auto; min-height: 260px; }
+  canvas#lcdCanvas { box-shadow: 0 0 24px rgba(0,0,0,0.8); cursor: grab; image-rendering: pixelated; }
+  canvas#lcdCanvas:active { cursor: grabbing; }
+  .widget-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; max-height: 220px; overflow-y: auto; }
+  .w-item { display: flex; justify-content: space-between; align-items: center; background: #0f172a; border: 1px solid #334155; padding: 6px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; }
+  .w-item.selected { border-color: #38bdf8; background: rgba(56, 189, 248, 0.12); }
+  .code-out { width: 100%; height: 150px; background: #090d16; color: #86efac; border: 1px solid #334155; border-radius: 8px; padding: 10px; font-family: monospace; font-size: 11.5px; margin-top: 10px; box-sizing: border-box; }
+
+  /* Единый тёмный стиль ползунков прокрутки (Chrome/Edge/Safari + Firefox) */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #334155 #0f172a;
+  }
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #0f172a;
+    border-radius: 6px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #334155;
+    border-radius: 6px;
+    border: 2px solid #0f172a;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #38bdf8;
+  }
+
+  /* Тактильный отклик и анимация нажатия кнопок */
+  button {
+    transition: transform 0.1s ease, filter 0.15s ease, box-shadow 0.15s ease;
+  }
+  button:hover {
+    filter: brightness(1.12);
+  }
+  button:active {
+    transform: scale(0.93);
+    box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.35);
+  }
+
   </style>
 </head>
 <body>
@@ -59,7 +104,9 @@
   <div class="tabs">
     <button type="button" id="btnTabDiag" class="tab-btn active" onclick="switchTab('diag')">🧠 AI-Диагностика</button>
     <button type="button" id="btnTabRemote" class="tab-btn" onclick="switchTab('remote')">🎛️ Веб-пульт</button>
+    <button type="button" id="btnTabLcd" class="tab-btn" onclick="switchTab('lcd')">🖥️ Конструктор LCD компьютера поездки</button>
   </div>
+
 
   <!-- Выбор режима работы RF Bridge: с эмулятором или реальным авто -->
   <div class="card" style="padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
@@ -110,6 +157,127 @@
       <div id="dynamicSlotsGrid" class="remote-grid"></div>
     </div>
 
+  </div>
+
+    <!-- ВКЛАДКА 3: ИНТЕРАКТИВНЫЙ КОНСТРУКТОР LCD БОРТОВОГО КОМПЬЮТЕРА -->
+  <div id="tabLcd" style="display:none;">
+    <div class="card">
+      <div style="font-weight:700; font-size:15px; margin-bottom:8px;">🖥️ Параметры дисплея и контроллера</div>
+      <div class="lcd-toolbar">
+        <div class="lcd-field" style="flex:1; min-width: 210px;">
+          <label>Популярный экран / контроллер (РФ)</label>
+          <select id="lcdPresetSelect" onchange="applyLcdPreset()">
+            <option value="240x240_rgb">2.0" / 1.54" IPS 240×240 (ST7789 • RGB565)</option>
+            <option value="320x240_rgb">2.4" / 2.8" TFT 320×240 (ILI9341 / ST7789 • RGB565)</option>
+            <option value="160x128_rgb">1.8" TFT 160×128 (ST7735 • RGB565)</option>
+            <option value="240x135_rgb">1.14" IPS 240×135 Панорама (ST7789 • RGB565)</option>
+            <option value="320x170_rgb">1.9" IPS 320×170 Панорама (ST7789 • RGB565)</option>
+            <option value="480x320_rgb">3.5" / 4.0" TFT 480×320 (ILI9488 / ST7796 • RGB565)</option>
+            <option value="128x64_oled_w">0.96" / 1.3" OLED 128×64 (SSD1306 / SH1106 • Белый)</option>
+            <option value="128x64_oled_b">0.96" / 1.3" OLED 128×64 (SSD1306 • Голубой)</option>
+            <option value="128x32_oled_w">0.91" OLED 128×32 (SSD1306 • Белый)</option>
+            <option value="160x80_rgb">0.96" IPS 160×80 (ST7735S • RGB565)</option>
+          </select>
+        </div>
+        <div class="lcd-field">
+          <label>Ширина (px)</label>
+          <input type="number" id="lcdWInput" value="240" min="64" max="800" style="width:68px;" onchange="updateLcdDims()">
+        </div>
+        <div class="lcd-field">
+          <label>Высота (px)</label>
+          <input type="number" id="lcdHInput" value="240" min="32" max="480" style="width:68px;" onchange="updateLcdDims()">
+        </div>
+        <div class="lcd-field">
+          <label>Масштаб</label>
+          <select id="lcdZoomSelect" onchange="drawLcdPreview()">
+            <option value="1">1x</option>
+            <option value="2" selected>2x</option>
+            <option value="3">3x</option>
+          </select>
+        </div>
+        <div class="lcd-field">
+          <label>Сетка</label>
+          <select id="lcdGridSelect" onchange="drawLcdPreview()">
+            <option value="1" selected>Вкл</option>
+            <option value="0">Выкл</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Виртуальный экран -->
+      <div class="lcd-stage">
+        <canvas id="lcdCanvas" width="480" height="480"></canvas>
+      </div>
+      <div class="sub" style="margin-top:6px; text-align:center;">Перетаскивайте элементы мышкой или пальцем прямо по экрану • Подставляются живые данные с эмулятора</div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+        <span style="font-weight:700; font-size:14px;">🧩 Виджеты на экране</span>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button type="button" onclick="addLcdWidget('pid')" style="padding:6px 10px; font-size:12px;">+ Параметр БК</button>
+          <button type="button" onclick="addLcdWidget('text')" style="padding:6px 10px; font-size:12px; background:#334155;">+ Надпись</button>
+          <button type="button" onclick="addLcdWidget('bar')" style="padding:6px 10px; font-size:12px; background:#334155;">+ Шкала (Bar)</button>
+          <button type="button" onclick="addLcdWidget('gauge')" style="padding:6px 10px; font-size:12px; background:#334155;">+ Стрелка</button>
+          <button type="button" onclick="addLcdWidget('icon')" style="padding:6px 10px; font-size:12px; background:#334155;">+ Иконка MIL</button>
+        </div>
+      </div>
+
+      <!-- Свойства выбранного виджета -->
+      <div id="widgetPropsBar" class="lcd-toolbar" style="background:#0f172a; padding:10px; border-radius:8px; border:1px solid #334155;">
+        <div class="lcd-field">
+          <label>Тип / Источник данных</label>
+          <select id="wSourceSelect" onchange="updateSelectedWidget()">
+            <option value="fuel_inst">Расход мгнов. (л/ч или л/100)</option>
+            <option value="fuel_avg">Расход средний (л/100 км)</option>
+            <option value="fuel_used">Израсходовано (л)</option>
+            <option value="trip_km">Пробег поездки (км)</option>
+            <option value="power_hp">Мощность расч. (л.с.)</option>
+            <option value="rpm">Обороты ДВС (RPM)</option>
+            <option value="speed">Скорость (км/ч)</option>
+            <option value="ect">Температура ОЖ (°C)</option>
+            <option value="iat">Темп. впуска IAT (°C)</option>
+            <option value="mapKpa">Давление впуска MAP (кПа)</option>
+            <option value="maf">Расход воздуха MAF (г/с)</option>
+            <option value="stft1">Коррекция STFT (%)</option>
+            <option value="ltft1">Коррекция LTFT (%)</option>
+            <option value="fuelPress">Давление топлива (кПа)</option>
+            <option value="timing">УОЗ (°)</option>
+            <option value="throttle">Дроссель (%)</option>
+            <option value="dtc_cnt">Ошибки DTC (шт.)</option>
+          </select>
+        </div>
+        <div class="lcd-field">
+          <label>Подпись / Префикс</label>
+          <input type="text" id="wTextInput" value="РАСХ:" style="width:95px;" oninput="updateSelectedWidget()">
+        </div>
+        <div class="lcd-field">
+          <label>X</label>
+          <input type="number" id="wXInput" value="10" style="width:54px;" oninput="updateSelectedWidget()">
+        </div>
+        <div class="lcd-field">
+          <label>Y</label>
+          <input type="number" id="wYInput" value="20" style="width:54px;" oninput="updateSelectedWidget()">
+        </div>
+        <div class="lcd-field">
+          <label>Шрифт (1..5)</label>
+          <input type="number" id="wScaleInput" value="2" min="1" max="6" style="width:52px;" oninput="updateSelectedWidget()">
+        </div>
+        <div class="lcd-field">
+          <label>Цвет</label>
+          <input type="color" id="wColorInput" value="#38bdf8" style="width:44px; height:30px; padding:1px;" oninput="updateSelectedWidget()">
+        </div>
+        <button type="button" onclick="deleteSelectedWidget()" style="background:#b91c1c; padding:6px 10px; font-size:12px;">Удалить</button>
+      </div>
+
+      <div id="widgetListBox" class="widget-list"></div>
+
+      <div style="margin-top:12px; display:flex; justify-content:space-between; align-items:center;">
+        <span style="font-weight:700; font-size:13px;">💻 Генератор C++ кода (Adafruit_GFX / TFT_eSPI / U8g2)</span>
+        <button type="button" onclick="generateLcdCppCode()" style="background:#16a34a; padding:6px 12px; font-size:12px;">Сгенерировать C++ код</button>
+      </div>
+      <textarea id="lcdCppOutput" class="code-out" readonly placeholder="Нажмите «Сгенерировать C++ код», чтобы получить готовые команды отрисовки с точными координатами и цветами RGB565..."></textarea>
+    </div>
   </div>
 
   <div id="verdictCard" class="card">
@@ -431,6 +599,12 @@ async function pollApi() {
 
     const p = d.pids;
     pushScopeSample(p);
+
+    updateTripCalculations(p);
+      if (document.getElementById('tabLcd').style.display === 'block') {
+      drawLcdPreview();
+    }
+
     const tiles = [
       ['Обороты (0x0C)', `${p.rpm.toFixed(0)} об/мин`],
       ['Нагрузка (0x04)', `${p.load.toFixed(1)} %`],
@@ -555,16 +729,22 @@ async function askCloudAi() {
 let slotsLoadedOnce = false;
 
 function switchTab(tab) {
-  const isDiag = (tab === 'diag');
-  document.getElementById('tabDiag').style.display = isDiag ? 'block' : 'none';
-  document.getElementById('tabRemote').style.display = isDiag ? 'none' : 'block';
-  document.getElementById('btnTabDiag').classList.toggle('active', isDiag);
-  document.getElementById('btnTabRemote').classList.toggle('active', !isDiag);
+    document.getElementById('tabDiag').style.display   = (tab === 'diag')   ? 'block' : 'none';
+    document.getElementById('tabRemote').style.display = (tab === 'remote') ? 'block' : 'none';
+    document.getElementById('tabLcd').style.display    = (tab === 'lcd')    ? 'block' : 'none';
 
-  if (!isDiag && !slotsLoadedOnce) {
-    slotsLoadedOnce = true;
-    loadFlashSlots();
-  }
+    document.getElementById('btnTabDiag').classList.toggle('active',   tab === 'diag');
+    document.getElementById('btnTabRemote').classList.toggle('active', tab === 'remote');
+    document.getElementById('btnTabLcd').classList.toggle('active',    tab === 'lcd');
+
+    if (tab === 'remote' && !slotsLoadedOnce) {
+      slotsLoadedOnce = true;
+      loadFlashSlots();
+    }
+    if (tab === 'lcd') {
+      renderWidgetList();
+      drawLcdPreview();
+    }
 }
 
 async function sendRemoteCmd(cmd, arg, label) {
@@ -613,6 +793,422 @@ async function setDeviceMode(mode) {
   } catch (e) {}
   setTimeout(() => location.reload(), 2200);
 }
+
+// ============================================================================
+// ДВИЖОК КОНСТРУКТОРА LCD И РАСЧЁТНЫХ ПАРАМЕТРОВ ПОЕЗДКИ
+// ============================================================================
+const tripStats = {
+  lastTickMs: Date.now(),
+  distKm: 0.0,
+  fuelLiters: 0.0
+};
+
+const lcdConfig = {
+  w: 240,
+  h: 240,
+  monoColor: null, // null = RGB565, '#ffffff' / '#38bdf8' = монохром OLED
+  bgColor: '#05080f'
+};
+
+let lcdWidgets = [
+  { id: 1, type: 'text', src: 'rpm',       text: 'TRIP COMPUTER', x: 14, y: 10,  scale: 2, color: '#94a3b8', w: 150, h: 16 },
+  { id: 2, type: 'pid',  src: 'fuel_inst', text: '',              x: 14, y: 38,  scale: 4, color: '#22c55e', w: 180, h: 32 },
+  { id: 3, type: 'pid',  src: 'fuel_avg',  text: 'СР: ',          x: 14, y: 82,  scale: 2, color: '#38bdf8', w: 140, h: 16 },
+  { id: 4, type: 'pid',  src: 'trip_km',   text: 'ПУТЬ: ',        x: 14, y: 106, scale: 2, color: '#f8fafc', w: 140, h: 16 },
+  { id: 5, type: 'pid',  src: 'ect',       text: 'ОЖ: ',          x: 14, y: 132, scale: 2, color: '#f59e0b', w: 110, h: 16 },
+  { id: 6, type: 'pid',  src: 'rpm',       text: 'ОБ: ',          x: 130,y: 132, scale: 2, color: '#f8fafc', w: 100, h: 16 },
+  { id: 7, type: 'bar',  src: 'rpm',       text: 'RPM',           x: 14, y: 164, scale: 2, color: '#38bdf8', w: 212, h: 18 },
+  { id: 8, type: 'icon', src: 'dtc_cnt',   text: 'MIL',           x: 14, y: 196, scale: 2, color: '#ef4444', w: 64,  h: 24 }
+];
+let selectedWidgetId = 2;
+let draggingWidget = null;
+let dragOffsetX = 0, dragOffsetY = 0;
+
+function updateTripCalculations(pids) {
+  const now = Date.now();
+  const dtHours = Math.min(2.0, (now - tripStats.lastTickMs) / 1000.0) / 3600.0;
+  tripStats.lastTickMs = now;
+
+  // Бензин: стехиометрия 14.7, плотность 0.75 кг/л -> л/ч = MAF * 0.3265
+  const lph = (Number(pids.maf) || 0) * 0.3265;
+  const spd = Number(pids.speed) || 0;
+
+  tripStats.fuelLiters += lph * dtHours;
+  tripStats.distKm += spd * dtHours;
+}
+
+function getWidgetDisplayValue(w) {
+  const p = (lastDiagSnapshot && lastDiagSnapshot.pids)
+    ? lastDiagSnapshot.pids
+    : { rpm: 760, load: 24, ect: 90, stft1: 0, ltft1: 0.5, fuelPress: 360, mapKpa: 33, speed: 0, timing: 6.5, iat: 32, maf: 2.7, throttle: 12.5, misfire: 0 };
+
+  const lph = p.maf * 0.3265;
+  const lp100 = (p.speed > 3) ? Math.min(99.9, (lph / p.speed) * 100.0) : lph;
+  const avgLp100 = (tripStats.distKm > 0.05) ? Math.min(99.9, (tripStats.fuelLiters / tripStats.distKm) * 100.0) : lp100;
+  const powerHp = p.maf * 1.25; // Эмпирическая оценка мощности по расходу воздуха (~0.8 г/с на 1 л.с.)
+
+  if (w.type === 'text') return w.text;
+
+  let valStr = '';
+  switch (w.src) {
+    case 'fuel_inst': valStr = (p.speed > 3) ? `${lp100.toFixed(1)} л/100` : `${lph.toFixed(2)} л/ч`; break;
+    case 'fuel_avg':  valStr = `${avgLp100.toFixed(1)} л/100`; break;
+    case 'fuel_used': valStr = `${tripStats.fuelLiters.toFixed(2)} л`; break;
+    case 'trip_km':   valStr = `${tripStats.distKm.toFixed(1)} км`; break;
+    case 'power_hp':  valStr = `${powerHp.toFixed(0)} л.с.`; break;
+    case 'rpm':       valStr = `${p.rpm.toFixed(0)}`; break;
+    case 'speed':     valStr = `${p.speed.toFixed(0)} км/ч`; break;
+    case 'ect':       valStr = `${p.ect.toFixed(0)}°C`; break;
+    case 'iat':       valStr = `${(p.iat || 32).toFixed(0)}°C`; break;
+    case 'mapKpa':    valStr = `${p.mapKpa.toFixed(0)} кПа`; break;
+    case 'maf':       valStr = `${p.maf.toFixed(2)} г/с`; break;
+    case 'stft1':     valStr = `${p.stft1 >= 0 ? '+' : ''}${p.stft1.toFixed(1)}%`; break;
+    case 'ltft1':     valStr = `${p.ltft1 >= 0 ? '+' : ''}${p.ltft1.toFixed(1)}%`; break;
+    case 'fuelPress': valStr = `${p.fuelPress.toFixed(0)} кПа`; break;
+    case 'timing':    valStr = `${p.timing.toFixed(1)}°`; break;
+    case 'throttle':  valStr = `${p.throttle.toFixed(0)}%`; break;
+    case 'dtc_cnt':   valStr = (lastDiagSnapshot && lastDiagSnapshot.bestClass > 0) ? 'ERR' : 'OK'; break;
+  }
+  return `${w.text}${valStr}`;
+}
+
+function getWidgetNormRatio(w) {
+  const p = (lastDiagSnapshot && lastDiagSnapshot.pids) ? lastDiagSnapshot.pids : { rpm: 760, load: 24, ect: 90, speed: 0, throttle: 12.5 };
+  switch (w.src) {
+    case 'rpm':      return Math.min(1, Math.max(0, p.rpm / 6500));
+    case 'speed':    return Math.min(1, Math.max(0, p.speed / 200));
+    case 'ect':      return Math.min(1, Math.max(0, (p.ect - 40) / 90));
+    case 'throttle': return Math.min(1, Math.max(0, p.throttle / 100));
+    default:         return Math.min(1, Math.max(0, p.load / 100));
+  }
+}
+
+function applyLcdPreset() {
+  const val = document.getElementById('lcdPresetSelect').value;
+  const [dims, type, tone] = val.split('_');
+  const [w, h] = dims.split('x').map(Number);
+  lcdConfig.w = w;
+  lcdConfig.h = h;
+  document.getElementById('lcdWInput').value = w;
+  document.getElementById('lcdHInput').value = h;
+
+  if (type === 'oled') {
+    lcdConfig.monoColor = (tone === 'b') ? '#38bdf8' : '#f8fafc';
+    lcdConfig.bgColor = '#020408';
+    document.getElementById('lcdZoomSelect').value = '3';
+  } else {
+    lcdConfig.monoColor = null;
+    lcdConfig.bgColor = '#060a14';
+    document.getElementById('lcdZoomSelect').value = (w >= 320) ? '1' : '2';
+  }
+  drawLcdPreview();
+}
+
+function updateLcdDims() {
+  lcdConfig.w = Math.max(64, Math.min(800, Number(document.getElementById('lcdWInput').value) || 240));
+  lcdConfig.h = Math.max(32, Math.min(480, Number(document.getElementById('lcdHInput').value) || 240));
+  drawLcdPreview();
+}
+
+function drawLcdPreview() {
+  const cvs = document.getElementById('lcdCanvas');
+  if (!cvs) return;
+  const zoom = Number(document.getElementById('lcdZoomSelect').value) || 2;
+  const showGrid = document.getElementById('lcdGridSelect').value === '1';
+
+  cvs.width = lcdConfig.w * zoom;
+  cvs.height = lcdConfig.h * zoom;
+
+  const ctx = cvs.getContext('2d');
+  ctx.save();
+  ctx.scale(zoom, zoom);
+
+  // Фон экрана
+  ctx.fillStyle = lcdConfig.bgColor;
+  ctx.fillRect(0, 0, lcdConfig.w, lcdConfig.h);
+
+  // Пиксельная / координатная сетка (шаг 16 px)
+  if (showGrid) {
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+    ctx.lineWidth = 0.5;
+    for (let x = 0; x <= lcdConfig.w; x += 16) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, lcdConfig.h); ctx.stroke();
+    }
+    for (let y = 0; y <= lcdConfig.h; y += 16) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(lcdConfig.w, y); ctx.stroke();
+    }
+  }
+
+  // Отрисовка виджетов (имитация классического шрифта 6x8 Adafruit_GFX)
+  for (const w of lcdWidgets) {
+    const col = lcdConfig.monoColor ? lcdConfig.monoColor : w.color;
+    ctx.fillStyle = col;
+    ctx.strokeStyle = col;
+
+    if (w.type === 'bar') {
+      const bw = w.w || 120;
+      const bh = Math.max(8, w.scale * 7);
+      ctx.lineWidth = 1;
+      ctx.strokeRect(w.x, w.y, bw, bh);
+      const fillW = Math.round((bw - 4) * getWidgetNormRatio(w));
+      if (fillW > 0) ctx.fillRect(w.x + 2, w.y + 2, fillW, bh - 4);
+      w._boxW = bw; w._boxH = bh;
+    } else if (w.type === 'icon') {
+      const hasFault = lastDiagSnapshot && lastDiagSnapshot.bestClass > 0;
+      const iconCol = lcdConfig.monoColor ? lcdConfig.monoColor : (hasFault ? '#ef4444' : '#334155');
+      ctx.strokeStyle = iconCol;
+      ctx.fillStyle = iconCol;
+      const iw = 28 * w.scale * 0.6;
+      const ih = 14 * w.scale * 0.6;
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(w.x, w.y, iw, ih);
+      ctx.font = `bold ${Math.round(7 * w.scale * 0.6)}px monospace`;
+      ctx.textBaseline = 'top';
+      ctx.fillText('CHECK', w.x + 3, w.y + 3);
+      w._boxW = iw; w._boxH = ih;
+    } else if (w.type === 'gauge') {
+      const r = Math.max(22, w.scale * 16);
+      const cx = w.x + r;
+      const cy = w.y + r;
+      const ratio = getWidgetNormRatio(w);
+
+      // Дуга шкалы от 160° до 380° (220 градусов хода стрелки)
+      const startAng = (160 * Math.PI) / 180;
+      const endAng   = (380 * Math.PI) / 180;
+      const curAng   = startAng + ratio * (endAng - startAng);
+
+      // Фоновая дуга и риски
+      ctx.strokeStyle = lcdConfig.monoColor ? lcdConfig.monoColor : '#334155';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r - 2, startAng, endAng);
+      ctx.stroke();
+
+      for (let t = 0; t <= 8; t++) {
+        const a = startAng + (t / 8) * (endAng - startAng);
+        const rIn = (t % 2 === 0) ? (r - 7) : (r - 5);
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(a) * rIn, cy + Math.sin(a) * rIn);
+        ctx.lineTo(cx + Math.cos(a) * (r - 2), cy + Math.sin(a) * (r - 2));
+        ctx.stroke();
+      }
+
+      // Активная дуга до текущего значения
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r - 2, startAng, curAng);
+      ctx.stroke();
+
+      // Живая стрелка и центральная ось
+      ctx.strokeStyle = lcdConfig.monoColor ? lcdConfig.monoColor : '#ef4444';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + Math.cos(curAng) * (r - 6), cy + Math.sin(curAng) * (r - 6));
+      ctx.stroke();
+
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 3, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Подпись снизу циферблата
+      ctx.font = `bold ${Math.max(8, w.scale * 4)}px monospace`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillText(w.text || w.src.toUpperCase(), cx, cy + r * 0.42);
+      ctx.textAlign = 'left';
+
+      w._boxW = r * 2;
+      w._boxH = r * 2;
+    } else {
+      const str = getWidgetDisplayValue(w);
+      const fontPx = w.scale * 8;
+      ctx.font = `bold ${fontPx}px monospace`;
+      ctx.textBaseline = 'top';
+      ctx.fillText(str, w.x, w.y);
+      w._boxW = Math.max(20, str.length * w.scale * 6);
+      w._boxH = fontPx;
+    }
+
+    // Рамка выделения активного виджета
+    if (w.id === selectedWidgetId) {
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 0.8;
+      ctx.setLineDash([2, 2]);
+      ctx.strokeRect(w.x - 2, w.y - 2, (w._boxW || 40) + 4, (w._boxH || 12) + 4);
+      ctx.setLineDash([]);
+    }
+  }
+
+  ctx.restore();
+}
+
+function renderWidgetList() {
+  const box = document.getElementById('widgetListBox');
+  if (!box) return;
+  box.innerHTML = lcdWidgets.map(w => {
+    const sel = (w.id === selectedWidgetId) ? 'selected' : '';
+    const title = (w.type === 'text') ? `Текст: "${w.text}"` : `${w.type.toUpperCase()}: ${w.src} (${w.x}, ${w.y})`;
+    return `<div class="w-item ${sel}" onclick="selectLcdWidget(${w.id})"><span>${title}</span><span>${w.scale}x</span></div>`;
+  }).join('');
+}
+
+function selectLcdWidget(id) {
+  selectedWidgetId = id;
+  const w = lcdWidgets.find(item => item.id === id);
+  if (w) {
+    document.getElementById('wSourceSelect').value = w.src;
+    document.getElementById('wTextInput').value = w.text;
+    document.getElementById('wXInput').value = w.x;
+    document.getElementById('wYInput').value = w.y;
+    document.getElementById('wScaleInput').value = w.scale;
+    document.getElementById('wColorInput').value = w.color;
+  }
+  renderWidgetList();
+  drawLcdPreview();
+}
+
+function updateSelectedWidget() {
+  const w = lcdWidgets.find(item => item.id === selectedWidgetId);
+  if (!w) return;
+  w.src = document.getElementById('wSourceSelect').value;
+  w.text = document.getElementById('wTextInput').value;
+  w.x = Number(document.getElementById('wXInput').value) || 0;
+  w.y = Number(document.getElementById('wYInput').value) || 0;
+  w.scale = Math.max(1, Math.min(6, Number(document.getElementById('wScaleInput').value) || 1));
+  w.color = document.getElementById('wColorInput').value;
+  renderWidgetList();
+  drawLcdPreview();
+}
+
+function addLcdWidget(type) {
+  const nextId = lcdWidgets.reduce((m, w) => Math.max(m, w.id), 0) + 1;
+  const offset = (nextId % 6) * 8;
+  const newW = {
+    id: nextId,
+    type,
+    src: (type === 'gauge') ? 'rpm' : 'speed',
+    text: (type === 'text') ? 'LABEL' : (type === 'gauge' ? 'RPM' : ''),
+    x: 12 + offset,
+    y: 18 + offset,
+    scale: (type === 'gauge') ? 2 : 2,
+    color: '#38bdf8',
+    w: 120,
+    h: 16
+  };
+  lcdWidgets.push(newW);
+  selectLcdWidget(nextId);
+}
+
+function deleteSelectedWidget() {
+  lcdWidgets = lcdWidgets.filter(w => w.id !== selectedWidgetId);
+  selectedWidgetId = lcdWidgets.length ? lcdWidgets[0].id : null;
+  renderWidgetList();
+  drawLcdPreview();
+}
+
+function rgb888To565(hex) {
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  const rgb565 = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
+  return '0x' + rgb565.toString(16).toUpperCase().padStart(4, '0');
+}
+
+function generateLcdCppCode() {
+  const lines = [
+    `// Сгенерировано в ECU RF-Bridge LCD Designer (${lcdConfig.w}x${lcdConfig.h})`,
+    `void drawTripScreen() {`,
+    `    tft.fillScreen(${rgb888To565(lcdConfig.bgColor)});`
+  ];
+  for (const w of lcdWidgets) {
+    const c565 = lcdConfig.monoColor ? '0xFFFF' : rgb888To565(w.color);
+    if (w.type === 'bar') {
+      lines.push(`    // Шкала ${w.src}`);
+      lines.push(`    tft.drawRect(${w.x}, ${w.y}, ${w.w || 120}, ${Math.max(8, w.scale * 7)}, ${c565});`);
+    } else if (w.type === 'icon') {
+      lines.push(`    // Индикатор Check Engine`);
+      lines.push(`    tft.drawRect(${w.x}, ${w.y}, ${Math.round(28 * w.scale * 0.6)}, ${Math.round(14 * w.scale * 0.6)}, ${c565});`);
+    } else if (w.type === 'gauge') {
+      const r = Math.max(22, w.scale * 16);
+      const cx = w.x + r;
+      const cy = w.y + r;
+      lines.push(`    // Стрелочный прибор ${w.src} (центр ${cx},${cy}, радиус ${r})`);
+      lines.push(`    tft.drawCircle(${cx}, ${cy}, ${r - 2}, ${c565});`);
+      lines.push(`    tft.fillCircle(${cx}, ${cy}, 3, ${c565});`);
+      lines.push(`    // Угол стрелки: ang = 2.79f + ratio * 3.84f; tft.drawLine(${cx}, ${cy}, ${cx} + cos(ang)*${r - 6}, ${cy} + sin(ang)*${r - 6}, 0xF800);`);
+    } else {
+      lines.push(`    tft.setCursor(${w.x}, ${w.y});`);
+      lines.push(`    tft.setTextSize(${w.scale});`);
+      lines.push(`    tft.setTextColor(${c565}, ${rgb888To565(lcdConfig.bgColor)});`);
+      lines.push(`    tft.print("${getWidgetDisplayValue(w)}");`);
+    }
+  }
+  lines.push(`}`);
+  document.getElementById('lcdCppOutput').value = lines.join('\n');
+}
+
+// Drag & Drop виджетов мышкой / пальцем по виртуальному экрану
+window.addEventListener('DOMContentLoaded', () => {
+  const cvs = document.getElementById('lcdCanvas');
+  if (!cvs) return;
+
+  const getLogicalCoords = (evt) => {
+    const rect = cvs.getBoundingClientRect();
+    const zoom = Number(document.getElementById('lcdZoomSelect').value) || 2;
+    const clientX = evt.touches ? evt.touches[0].clientX : evt.clientX;
+    const clientY = evt.touches ? evt.touches[0].clientY : evt.clientY;
+    return {
+      x: Math.round((clientX - rect.left) / zoom),
+      y: Math.round((clientY - rect.top) / zoom)
+    };
+  };
+
+  const onDown = (e) => {
+    const pt = getLogicalCoords(e);
+    for (let i = lcdWidgets.length - 1; i >= 0; i--) {
+      const w = lcdWidgets[i];
+      const bw = w._boxW || 50, bh = w._boxH || 16;
+      if (pt.x >= w.x - 4 && pt.x <= w.x + bw + 4 && pt.y >= w.y - 4 && pt.y <= w.y + bh + 4) {
+        draggingWidget = w;
+        dragOffsetX = pt.x - w.x;
+        dragOffsetY = pt.y - w.y;
+        selectLcdWidget(w.id);
+        break;
+      }
+    }
+  };
+
+  const onMove = (e) => {
+    if (!draggingWidget) return;
+    if (e.cancelable) e.preventDefault();
+    const pt = getLogicalCoords(e);
+    draggingWidget.x = Math.max(0, Math.min(lcdConfig.w - 8, Math.round((pt.x - dragOffsetX) / 2) * 2));
+    draggingWidget.y = Math.max(0, Math.min(lcdConfig.h - 8, Math.round((pt.y - dragOffsetY) / 2) * 2));
+    document.getElementById('wXInput').value = draggingWidget.x;
+    document.getElementById('wYInput').value = draggingWidget.y;
+    drawLcdPreview();
+  };
+
+  const onUp = () => {
+    if (draggingWidget) {
+      draggingWidget = null;
+      renderWidgetList();
+    }
+  };
+
+  cvs.addEventListener('mousedown', onDown);
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('mouseup', onUp);
+  cvs.addEventListener('touchstart', onDown, { passive: false });
+  window.addEventListener('touchmove', onMove, { passive: false });
+  window.addEventListener('touchend', onUp);
+
+  renderWidgetList();
+  drawLcdPreview();
+});
 
 setInterval(pollApi, 600);
 pollApi();
