@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <LittleFS.h>
+#include <Preferences.h>
 #include <ESPmDNS.h>
 #include "model_data.h"
 #include "web_ui.h"
@@ -78,6 +79,9 @@ bool        loraReady    = false;
 uint32_t    loraRxCount  = 0;
 String      lastLoraCmd  = "NONE";
 uint32_t    lastOledMs   = 0;
+
+Preferences prefs;
+bool realCarMode = false; // false = Стенд STM32, true = Сканер реального авто
 
 volatile bool loraPacketFlag = false;
 void IRAM_ATTR onLoraDio1() {
@@ -370,6 +374,7 @@ void handleWebRoot() {
 void handleApiDiag() {
     String json = "{";
     json += "\"hasLink\":" + String(diagState.hasLink ? "true" : "false") + ",";
+    json += "\"carMode\":" + String(realCarMode ? "true" : "false") + ",";
     json += "\"bestClass\":" + String(diagState.bestClass) + ",";
     json += "\"vin\":\"" + String(diagState.vinStr) + "\",";
     json += "\"dtcs\":\"" + String(diagState.dtcListStr) + "\",";
@@ -429,7 +434,7 @@ class ElmBleWriteCallbacks : public NimBLECharacteristicCallbacks {
 void updateOledDisplay() {
     u8g2.clearBuffer();
     u8g2.setFont(u8g2_font_6x12_tf);
-    u8g2.drawStr(0, 10, "ECU RF-Bridge + AI");
+    u8g2.drawStr(0, 10, realCarMode ? "ECU AI Car Scanner" : "ECU RF-Bridge + AI");
     u8g2.drawHLine(0, 13, 128);
 
     String ipStr = (WiFi.getMode() == WIFI_AP)
@@ -708,12 +713,128 @@ void initWiFiAndWeb() {
     webServer.on("/api/clear_log", HTTP_POST, handleClearCsv);
     webServer.on("/api/toggle_log", HTTP_POST, handleToggleCsvRec);
     webServer.on("/api/slots", HTTP_GET, handleApiSlots);
+    webServer.on("/api/set_mode", HTTP_POST, []() {
+        bool nextMode = webServer.hasArg("car_mode") && (webServer.arg("car_mode") == "1");
+        prefs.putBool("car_mode", nextMode);
+        webServer.send(200, "application/json", "{\"ok\":true}");
+        delay(250);
+        ESP.restart();
+    });
 
     webServer.begin();
     if (MDNS.begin("ecu-bridge")) {
         MDNS.addService("http", "tcp", 80);
         Serial.println("[mDNS] Started: http://ecu-bridge.local");
     }
+}
+
+// ============================================================================
+// РЕЖИМ РАБОТЫ: ДОМАШНИЙ СТЕНД STM32 <-> СКАНЕР РЕАЛЬНОГО АВТО (ELM327 BLE 4.0)
+// ============================================================================
+
+NimBLEClient*                 pElmBleClient  = nullptr;
+NimBLERemoteCharacteristic*   pElmWriteChar  = nullptr;
+NimBLERemoteCharacteristic*   pElmNotifyChar = nullptr;
+const NimBLEAdvertisedDevice* targetElmDev   = nullptr;
+
+bool     elmScanFound     = false;
+bool     elmClientReady   = false;
+uint8_t  elmInitStep      = 0;
+uint32_t lastElmConnectMs = 0;
+
+const char* const ELM_INIT_CMDS[] = { "ATZ\r", "ATE0\r", "ATL0\r", "ATS1\r", "ATSP0\r" };
+constexpr uint8_t ELM_INIT_COUNT  = 5;
+
+void OnRemoteElmNotify(NimBLERemoteCharacteristic*, uint8_t* pData, size_t length, bool) {
+    if (!bgPollActive || length == 0) return;
+
+    for (size_t i = 0; i < length; ++i) {
+        char c = static_cast<char>(pData[i]);
+        if (c == '>') {
+            bgLineBuf[bgLineLen] = '\0';
+            if (elmInitStep < ELM_INIT_COUNT) {
+                elmInitStep++; // Завершён очередной шаг AT-инициализации адаптера
+            } else {
+                ParseElmHexResponse(bgLineBuf);
+                pollStep = (pollStep + 1) % POLL_CMD_COUNT;
+                if (pollStep == 0) {
+                    diagState.histRpm[diagState.histIdx]  = diagState.rpm;
+                    diagState.histLoad[diagState.histIdx] = diagState.load;
+                    diagState.histMap[diagState.histIdx]  = diagState.mapKpa;
+                    diagState.histThr[diagState.histIdx]  = diagState.throttle;
+                    diagState.histIdx = (diagState.histIdx + 1) % WINDOW_SIZE;
+                    if (diagState.histCount < WINDOW_SIZE) diagState.histCount++;
+
+                    RunTinyMlInference();
+                }
+            }
+            bgPollActive = false;
+            break;
+        } else if (bgLineLen < static_cast<int>(sizeof(bgLineBuf)) - 1) {
+            bgLineBuf[bgLineLen++] = c;
+        }
+    }
+}
+
+class ElmScanCallbacks : public NimBLEScanCallbacks {
+    void onResult(const NimBLEAdvertisedDevice* dev) override {
+        bool hasObdUuid = dev->isAdvertisingService(NimBLEUUID(static_cast<uint16_t>(0xFFF0))) ||
+                          dev->isAdvertisingService(NimBLEUUID(static_cast<uint16_t>(0xFFE0)));
+        std::string name = dev->getName();
+        bool hasObdName = (name.find("OBD") != std::string::npos) ||
+                          (name.find("ELM") != std::string::npos) ||
+                          (name.find("V-LINK") != std::string::npos) ||
+                          (name.find("Viecar") != std::string::npos);
+
+        if (hasObdUuid || hasObdName) {
+            NimBLEDevice::getScan()->stop();
+            targetElmDev = dev;
+            elmScanFound = true;
+        }
+    }
+};
+
+bool ConnectToExternalElmBle() {
+    if (!targetElmDev) return false;
+    if (!pElmBleClient) {
+        pElmBleClient = NimBLEDevice::createClient();
+    }
+    if (!pElmBleClient->connect(targetElmDev)) {
+        targetElmDev = nullptr;
+        elmScanFound = false;
+        return false;
+    }
+
+    // Стандартные профили китайских ELM327 BLE: сервис 0xFFF0 (FFF1/FFF2) или 0xFFE0 (FFE1)
+    NimBLERemoteService* pSvc = pElmBleClient->getService(NimBLEUUID(static_cast<uint16_t>(0xFFF0)));
+    if (pSvc) {
+        pElmNotifyChar = pSvc->getCharacteristic(NimBLEUUID(static_cast<uint16_t>(0xFFF1)));
+        pElmWriteChar  = pSvc->getCharacteristic(NimBLEUUID(static_cast<uint16_t>(0xFFF2)));
+    } else {
+        pSvc = pElmBleClient->getService(NimBLEUUID(static_cast<uint16_t>(0xFFE0)));
+        if (pSvc) {
+            pElmNotifyChar = pSvc->getCharacteristic(NimBLEUUID(static_cast<uint16_t>(0xFFE1)));
+            pElmWriteChar  = pElmNotifyChar;
+        }
+    }
+
+    if (!pElmNotifyChar || !pElmWriteChar) {
+        pElmBleClient->disconnect();
+        targetElmDev = nullptr;
+        elmScanFound = false;
+        return false;
+    }
+
+    if (pElmNotifyChar->canNotify()) {
+        pElmNotifyChar->subscribe(true, OnRemoteElmNotify);
+    }
+
+    elmInitStep = 0;
+    pollStep = 0;
+    bgPollActive = false;
+    elmClientReady = true;
+    bleConnected = true;
+    return true;
 }
 
 void initBleElm327() {
@@ -788,9 +909,19 @@ void setup() {
     initTinyMlStorage();
     u8g2.begin();
     updateOledDisplay();
+    prefs.begin("ecu_bridge", false);
+    realCarMode = prefs.getBool("car_mode", false);
 
     initWiFiAndWeb();
-    initBleElm327();
+    if (realCarMode) {
+      NimBLEDevice::init("ECU-AI-Scanner");
+      NimBLEScan* pScan = NimBLEDevice::getScan();
+      pScan->setScanCallbacks(new ElmScanCallbacks(), false);
+      pScan->setActiveScan(true);
+      pScan->start(10, false);
+    } else {
+      initBleElm327();
+    }
     initLoRa433();
 
     updateOledDisplay();
@@ -798,7 +929,9 @@ void setup() {
 
 void loop() {
     webServer.handleClient();
-
+    bool externalBusy = (studioClient && studioClient.connected()) ||
+                        (elmClient && elmClient.connected()) ||
+                        bleConnected;
     // 1. Клиент ECU Emulator Studio (TCP :8888 -> Serial1)
     if (studioServer.hasClient()) {
         if (studioClient && studioClient.connected()) studioClient.stop();
@@ -831,23 +964,53 @@ void loop() {
         }
     }
 
-    // 3. Фоновый опросник STM32 для TinyML (когда внешние сканеры и студия не занимают шину)
-    bool externalBusy = (studioClient && studioClient.connected()) ||
-                        (elmClient && elmClient.connected()) ||
-                        bleConnected;
+  // 3. Опросник OBD-II (либо реальный ELM327 BLE в авто, либо STM32 на стенде)
+  if (realCarMode) {
+      if (pElmBleClient && !pElmBleClient->isConnected()) {
+          elmClientReady = false;
+          bleConnected = false;
+          diagState.hasLink = false;
+      }
 
-    if (!externalBusy && !bgPollActive && (millis() - lastPollMs >= 120)) {
-        lastPollMs = millis();
-        bgPollActive = true;
-        bgLineLen = 0;
-        currentRoute = ActiveRoute::Elm327;
-        Serial1.print(POLL_COMMANDS[pollStep]);
-    }
-    if (bgPollActive && (millis() - lastPollMs >= 350)) {
-        // Таймаут ожидания ответа от STM32
-        bgPollActive = false;
-        pollStep = (pollStep + 1) % POLL_CMD_COUNT;
-    }
+      if (!elmClientReady) {
+          if (elmScanFound) {
+              ConnectToExternalElmBle();
+          } else if (!NimBLEDevice::getScan()->isScanning() && (millis() - lastElmConnectMs >= 4000)) {
+              lastElmConnectMs = millis();
+              NimBLEDevice::getScan()->start(8, false);
+          }
+      } else {
+          if (!bgPollActive && (millis() - lastPollMs >= 160)) {
+              lastPollMs = millis();
+              bgPollActive = true;
+              bgLineLen = 0;
+
+              const char* cmdToSend = (elmInitStep < ELM_INIT_COUNT)
+                  ? ELM_INIT_CMDS[elmInitStep]
+                  : POLL_COMMANDS[pollStep];
+
+              pElmWriteChar->writeValue(reinterpret_cast<const uint8_t*>(cmdToSend), strlen(cmdToSend), false);
+          }
+          if (bgPollActive && (millis() - lastPollMs >= 850)) {
+              // Таймаут ответа от реального ЭБУ автомобиля
+              bgPollActive = false;
+              if (elmInitStep < ELM_INIT_COUNT) elmInitStep++;
+              else pollStep = (pollStep + 1) % POLL_CMD_COUNT;
+          }
+      }
+  } else {
+      if (!externalBusy && !bgPollActive && (millis() - lastPollMs >= 120)) {
+          lastPollMs = millis();
+          bgPollActive = true;
+          bgLineLen = 0;
+          currentRoute = ActiveRoute::Elm327;
+          Serial1.print(POLL_COMMANDS[pollStep]);
+      }
+      if (bgPollActive && (millis() - lastPollMs >= 350)) {
+          bgPollActive = false;
+          pollStep = (pollStep + 1) % POLL_CMD_COUNT;
+      }
+  }
 
     // 4. Приём байтов от STM32 (Serial1)
     if (Serial1.available()) {

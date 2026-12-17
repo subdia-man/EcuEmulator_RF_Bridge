@@ -62,7 +62,16 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 
   <div class="tabs">
     <button type="button" id="btnTabDiag" class="tab-btn active" onclick="switchTab('diag')">🧠 AI-Диагностика</button>
-    <button type="button" id="btnTabRemote" class="tab-btn" onclick="switchTab('remote')">🎛️ Веб-пульт стенда</button>
+    <button type="button" id="btnTabRemote" class="tab-btn" onclick="switchTab('remote')">🎛️ Веб-пульт</button>
+  </div>
+
+  <!-- Выбор режима работы RF Bridge: с эмулятором или реальным авто -->
+  <div class="card" style="padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+    <span id="modeLabel" style="font-size: 13px; font-weight: 700;">Режим: —</span>
+    <div style="display: flex; gap: 6px;">
+      <button type="button" id="btnModeBench" onclick="setDeviceMode(0)" style="background:#334155; padding:6px 10px; font-size:12px;">🏠 EmuHW (STM32)</button>
+      <button type="button" id="btnModeCar" onclick="setDeviceMode(1)" style="background:#334155; padding:6px 10px; font-size:12px;">🚗 Авто (ELM327 BLE)</button>
+    </div>
   </div>
 
   <!-- ВКЛАДКА 1: ДИАГНОСТИКА (сюда помещаются все текущие карточки диагностики) -->
@@ -85,7 +94,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 
     <div class="card">
       <div style="font-weight:700; font-size:15px; margin-bottom:4px;">🚨 Вброс неисправности DTC (тест сканера и AI)</div>
-      <div class="sub">Мгновенно добавляет код ошибки в ЭБУ и зажигает Check Engine</div>
+      <div class="sub">Добавляет код ошибки в ЭБУ и зажигает Check Engine</div>
       <div class="remote-grid">
         <button type="button" class="rem-btn danger" onclick="sendRemoteCmd(0x02, 0x0301, 'Вброс P0301 (Пропуск цил. 1)')">🔥 P0301 — Пропуск цил. 1</button>
         <button type="button" class="rem-btn danger" onclick="sendRemoteCmd(0x02, 0x0300, 'Вброс P0300 (Множ. пропуски)')">🔥 P0300 — Множ. пропуски</button>
@@ -340,6 +349,16 @@ async function pollApi() {
     document.getElementById('linkState').textContent = d.hasLink ? '● STM32 ONLINE' : '○ Опрос STM32...';
     document.getElementById('modelSrcBadge').textContent = `Модель: ${d.modelSrc}`;
 
+    const isCar = Boolean(d.carMode);
+    document.getElementById('modeLabel').textContent = isCar
+      ? '🚗 Режим: Сканер авто (ELM327 BLE)'
+      : '🏠 Режим: Ecu Emulator HW STM32';
+    document.getElementById('btnModeBench').style.background = !isCar ? '#0284c7' : '#334155';
+    document.getElementById('btnModeCar').style.background   =  isCar ? '#0284c7' : '#334155';
+    document.getElementById('linkState').textContent = d.hasLink
+      ? (isCar ? '● ELM327 CAR ONLINE' : '● STM32 ONLINE')
+      : (isCar ? '○ Поиск ELM327 BLE...' : '○ Опрос STM32...');
+
     const vc = document.getElementById('verdictCard');
     vc.className = 'card ' + (d.bestClass === 0 ? 'verdict-ok' : 'verdict-fault');
     const bestInfo = DIAG_KB[d.bestClass] || { name: "Неизвестно", steps: [] };
@@ -529,6 +548,18 @@ async function clearTelemetryLog() {
   const d = await r.json();
   st.textContent = d.msg || 'Очищено';
   setTimeout(() => { st.textContent = ''; }, 3000);
+}
+
+async function setDeviceMode(mode) {
+  document.getElementById('modeLabel').textContent = '⏳ Переключение и перезагрузка...';
+  try {
+    await fetch('/api/set_mode', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: `car_mode=${mode}`
+    });
+  } catch (e) {}
+  setTimeout(() => location.reload(), 2200);
 }
 
 setInterval(pollApi, 600);
