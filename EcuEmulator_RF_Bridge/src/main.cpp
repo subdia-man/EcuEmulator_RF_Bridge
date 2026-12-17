@@ -50,9 +50,10 @@ SX1262 radio = new Module(LORA_NSS_PIN, LORA_DIO1_PIN, LORA_RST_PIN, LORA_BUSY_P
 // ============================================================================
 // 3. BLE GATT ELM327 (FFF0 / FFF1 / FFF2)
 // ============================================================================
-#define ELM_SERVICE_UUID        "0000fff0-0000-1000-8000-00805f9b34fb"
-#define ELM_CHAR_NOTIFY_UUID    "0000fff1-0000-1000-8000-00805f9b34fb"
-#define ELM_CHAR_WRITE_UUID     "0000fff2-0000-1000-8000-00805f9b34fb"
+// Используем стандартные 16-битные UUID BLE ELM327 (занимают минимум места в рекламном пакете)
+#define ELM_SERVICE_UUID        "FFF0"
+#define ELM_CHAR_NOTIFY_UUID    "FFF1"
+#define ELM_CHAR_WRITE_UUID     "FFF2"
 
 NimBLEServer*         pBleServer     = nullptr;
 NimBLECharacteristic* pBleNotifyChar = nullptr;
@@ -189,50 +190,100 @@ void RunTinyMlInference() {
     }
 
     float features[TinyDiagModel::INPUT_DIM] = {
-    loadSum / n, diagState.ect, diagState.stft1, diagState.ltft1, diagState.fuelPress,
-    mapSum / n, rpmSum / n, diagState.speed, diagState.timing, diagState.iat,
-    diagState.maf, thrSum / n,
-    (n > 1) ? (rpmMax - rpmMin) : 12.0f,
-    (n > 1) ? (loadMax - loadMin) : 1.0f,
-    (n > 1) ? (mapMax - mapMin) : 1.0f,
-    (n > 1) ? (thrMax - thrMin) : 0.2f,
-    diagState.s06MisfireMax, diagState.s06CatRatio,
-    diagState.s05O2Vmin, diagState.s05O2SwTime
+      loadSum / n,
+      diagState.ect,
+      diagState.stft1,
+      diagState.ltft1,
+      diagState.fuelPress,
+      mapSum / n,
+      rpmSum / n,
+      diagState.speed,
+      diagState.timing,
+      diagState.iat,
+      diagState.maf,
+      thrSum / n,
+      (n > 1) ? (rpmMax - rpmMin) : 12.0f,
+      (n > 1) ? (loadMax - loadMin) : 1.0f,
+      (n > 1) ? (mapMax - mapMin) : 1.0f,
+      (n > 1) ? (thrMax - thrMin) : 0.2f,
+      diagState.s06MisfireMax,
+      diagState.s06CatRatio,
+      diagState.s05O2Vmin,
+      diagState.s05O2SwTime,
+      diagState.s05B1S2Vmin,
+      diagState.s05B1S2SwTime
     };
-
 
     diagState.bestClass = TinyDiagModel::Predict(features, diagState.probs);
     diagState.lastUpdateMs = millis();
     diagState.hasLink = true;
 }
 
+int HexCharToVal(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
+}
+
 void ParseElmHexResponse(const char* resp) {
-    // Преобразуем ASCII HEX строку ("41 0C 0B 68") в массив байт
-    uint8_t bytes[48] = {0};
+    uint8_t bytes[64] = {0};
     int bCount = 0;
 
-    const char* p = resp;
-    while (*p && bCount < 48) {
-        while (*p == ' ' || *p == '\r' || *p == '\n' || *p == '>') p++;
-        if (!*p) break;
+    // Разбираем построчно (ответы OBD-II всегда начинаются с 0x41..0x4A)
+    const char* lineStart = resp;
+    while (*lineStart && bCount < 64) {
+        while (*lineStart == ' ' || *lineStart == '\r' || *lineStart == '\n' || *lineStart == '>') {
+            lineStart++;
+        }
+        if (!*lineStart) break;
 
-        // Пропускаем префиксы строк ISO-TP вида "0:", "1:", "2:"
-        if ((p[0] >= '0' && p[0] <= '9') && p[1] == ':') {
+        // Находим конец текущей строки
+        const char* lineEnd = lineStart;
+        while (*lineEnd && *lineEnd != '\r' && *lineEnd != '\n') {
+            lineEnd++;
+        }
+
+        // Пропускаем префикс многокадрового ISO-TP вида "0:", "1:", "2:"
+        const char* p = lineStart;
+        if ((p + 1 < lineEnd) && (p[0] >= '0' && p[0] <= '9') && p[1] == ':') {
             p += 2;
-            continue;
         }
 
-        char* endPtr = nullptr;
-        long val = strtol(p, &endPtr, 16);
-        if (endPtr == p) {
-            // Не HEX-токен (например, "NO DATA" или "014") — пропускаем до пробела
-            while (*p && *p != ' ' && *p != '\r' && *p != '\n') p++;
-            continue;
+        // Читаем пары HEX-символов независимо от наличия пробелов ("41 0C 0B 68" и "410C0B68")
+        uint8_t lineBytes[48] = {0};
+        int lineByteCnt = 0;
+        bool validHexLine = true;
+
+        while (p < lineEnd && lineByteCnt < 48) {
+            while (p < lineEnd && *p == ' ') p++;
+            if (p >= lineEnd) break;
+
+            int hi = HexCharToVal(*p);
+            int lo = (p + 1 < lineEnd) ? HexCharToVal(*(p + 1)) : -1;
+            if (hi >= 0 && lo >= 0) {
+                lineBytes[lineByteCnt++] = static_cast<uint8_t>((hi << 4) | lo);
+                p += 2;
+            } else {
+                // Строка не является HEX-ответом (например, "NO DATA", "OK", "014", "SEARCHING...")
+                validHexLine = false;
+                break;
+            }
         }
-        if (endPtr - p == 2) {
-            bytes[bCount++] = static_cast<uint8_t>(val & 0xFF);
+
+        // Берём только строки положительного ответа OBD-II (0x41..0x4A), игнорируя эхо запроса (0x01..0x0A)
+        if (validHexLine && lineByteCnt >= 2 && lineBytes[0] >= 0x41 && lineBytes[0] <= 0x4A) {
+            for (int i = 0; i < lineByteCnt && bCount < 64; ++i) {
+                bytes[bCount++] = lineBytes[i];
+            }
+        } else if (validHexLine && bCount > 0 && lineByteCnt > 0) {
+            // Продолжение многокадрового ответа (строки 1:, 2: без повторения 0x49/0x43)
+            for (int i = 0; i < lineByteCnt && bCount < 64; ++i) {
+                bytes[bCount++] = lineBytes[i];
+            }
         }
-        p = endPtr;
+
+        lineStart = lineEnd;
     }
 
     if (bCount < 2) return;
@@ -259,25 +310,6 @@ void ParseElmHexResponse(const char* resp) {
             default: break;
         }
     }
-    // Ответ Service 05 (0x45): [0x45, TID, O2SensorID, RawVal]
-        else if (bytes[0] == 0x45 && bCount >= 4) {
-        uint8_t tid = bytes[1];
-        uint8_t sensor = bytes[2];
-        uint8_t raw = bytes[3];
-        if (sensor == 0x01) {
-            if (tid == 0x07) diagState.s05O2Vmin = raw * 0.005f;
-            else if (tid == 0x05) diagState.s05O2SwTime = raw * 4.0f;
-        } else if (sensor == 0x02) {
-            if (tid == 0x07) diagState.s05B1S2Vmin = raw * 0.005f;
-            else if (tid == 0x05) diagState.s05B1S2SwTime = raw * 4.0f;
-        }
-    }
-    // Сервис 09
-    else if (bytes[0] == 0x49 && bCount >= 20 && bytes[1] == 0x02) {
-        memcpy(diagState.vinStr, bytes + 3, 17);
-        diagState.vinStr[17] = '\0';
-    }
-
     // Ответ Service 06 (0x46): [0x46, MID, TID, UASID, ValHi, ValLo, MinHi, MinLo, MaxHi, MaxLo]
     else if (bytes[0] == 0x46 && bCount >= 10) {
         uint8_t mid = bytes[1];
@@ -291,7 +323,25 @@ void ParseElmHexResponse(const char* resp) {
             diagState.s06CatRatio = static_cast<float>(val) / static_cast<float>(maxLim);
         }
     }
-        // Ответ Service 03 (0x43): [0x43, Count, DTC1_Hi, DTC1_Lo, ...]
+    // Ответ Service 05 (0x45): [0x45, TID, O2SensorID, RawVal]
+    else if (bytes[0] == 0x45 && bCount >= 4) {
+        uint8_t tid = bytes[1];
+        uint8_t sensor = bytes[2];
+        uint8_t raw = bytes[3];
+        if (sensor == 0x01) {
+            if (tid == 0x07) diagState.s05O2Vmin = raw * 0.005f;
+            else if (tid == 0x05) diagState.s05O2SwTime = raw * 4.0f;
+        } else if (sensor == 0x02) {
+            if (tid == 0x07) diagState.s05B1S2Vmin = raw * 0.005f;
+            else if (tid == 0x05) diagState.s05B1S2SwTime = raw * 4.0f;
+        }
+    }
+    // Ответ Service 09 (0x49): [0x49, 0x02, 0x01, ...17 байт VIN...]
+    else if (bytes[0] == 0x49 && bCount >= 20 && bytes[1] == 0x02) {
+        memcpy(diagState.vinStr, bytes + 3, 17);
+        diagState.vinStr[17] = '\0';
+    }
+    // Ответ Service 03 (0x43): [0x43, Count, DTC1_Hi, DTC1_Lo, ...]
     else if (bytes[0] == 0x43 && bCount >= 2) {
         uint8_t cnt = bytes[1];
         if (cnt == 0) {
@@ -349,11 +399,19 @@ void handleApiDiag() {
 // ============================================================================
 // 7. КОЛЛБЭКИ BLE, OLED, WI-FI И LORA
 // ============================================================================
+uint16_t negotiatedMtu = 23;
 class ElmBleServerCallbacks : public NimBLEServerCallbacks {
-    void onConnect(NimBLEServer*, NimBLEConnInfo&) override { bleConnected = true; }
-    void onDisconnect(NimBLEServer*, NimBLEConnInfo&, int) override {
+    void onConnect(NimBLEServer*, NimBLEConnInfo&) override {
+        bleConnected = true;
+        negotiatedMtu = 23;
+    }
+    void onDisconnect(NimBLEServer* s, NimBLEConnInfo&, int) override {
         bleConnected = false;
-        NimBLEDevice::startAdvertising();
+        negotiatedMtu = 23;
+        s->getAdvertising()->start();
+    }
+    void onMTUChange(uint16_t MTU, NimBLEConnInfo&) override {
+        negotiatedMtu = MTU;
     }
 };
 
@@ -509,6 +567,87 @@ void handleToggleCsvRec() {
     webServer.send(200, "application/json", resp);
 }
 
+// Вспомогательная функция ожидания ответа от STM32 при чтении каталога слотов
+int ReadSerial1Exact(uint8_t* dst, int targetLen, uint32_t timeoutMs) {
+    int got = 0;
+    uint32_t startMs = millis();
+    while (got < targetLen && (millis() - startMs) < timeoutMs) {
+        if (Serial1.available()) {
+            dst[got++] = static_cast<uint8_t>(Serial1.read());
+        } else {
+            delay(1);
+        }
+    }
+    return got;
+}
+
+void handleApiSlots() {
+    // 1. Приостанавливаем фоновый опросник PID и вычищаем хвосты из буфера UART
+    bgPollActive = false;
+    delay(15);
+    while (Serial1.available()) Serial1.read();
+
+    // 2. Входим в режим чтения каталога Flash: [0xAA, 0xBB, 0x06] -> ждём [0xAA, 0x00, 0x06]
+    const uint8_t cmdEnter[3] = { 0xAA, 0xBB, 0x06 };
+    Serial1.write(cmdEnter, 3);
+
+    uint8_t ack[3] = {0};
+    if (ReadSerial1Exact(ack, 3, 400) != 3 || ack[0] != 0xAA || ack[1] != 0x00 || ack[2] != 0x06) {
+        webServer.send(200, "application/json", "{\"ok\":false,\"msg\":\"Нет ответа каталога от STM32\",\"slots\":[]}");
+        return;
+    }
+
+    // 3. Поочерёдно запрашиваем слоты командой [0xAA, 0xB1, 0x06]
+    String json = "{\"ok\":true,\"slots\":[";
+    const uint8_t cmdNext[3] = { 0xAA, 0xB1, 0x06 };
+    uint8_t slotIdx = 0;
+
+    while (slotIdx < 64) {
+        Serial1.write(cmdNext, 3);
+
+        // Читаем первые 3 байта: либо конец списка [0xAA, 0x00, 0x06], либо начало 17-байтового дескриптора
+        uint8_t head[3] = {0};
+        if (ReadSerial1Exact(head, 3, 400) != 3 || head[0] != 0xAA) {
+            break;
+        }
+        if (head[1] == 0x00 && head[2] == 0x06) {
+            break; // Достигнут конец списка слотов
+        }
+
+        // Дочитываем оставшиеся 14 байт 17-байтового дескриптора SlotDescriptor
+        uint8_t tail[14] = {0};
+        if (ReadSerial1Exact(tail, 14, 400) != 14) {
+            break;
+        }
+
+        uint8_t makeCode = head[1];
+        char modelStr[9] = {0};
+        modelStr[0] = static_cast<char>(head[2]);
+        memcpy(modelStr + 1, tail, 7);
+        // Убираем хвостовые пробелы
+        for (int k = 7; k >= 0; --k) {
+            if (modelStr[k] == ' ' || modelStr[k] == '\0') modelStr[k] = '\0';
+            else break;
+        }
+
+        uint32_t uid = (static_cast<uint32_t>(tail[7]) << 24) |
+                       (static_cast<uint32_t>(tail[8]) << 16) |
+                       (static_cast<uint32_t>(tail[9]) << 8)  |
+                        static_cast<uint32_t>(tail[10]);
+
+        if (slotIdx > 0) json += ",";
+        char itemBuf[128];
+        snprintf(itemBuf, sizeof(itemBuf),
+                 "{\"idx\":%u,\"makeCode\":%u,\"model\":\"%s\",\"uid\":\"%08lX\"}",
+                 slotIdx, makeCode, modelStr, (unsigned long)uid);
+        json += itemBuf;
+        slotIdx++;
+    }
+
+    json += "]}";
+    webServer.send(200, "application/json", json);
+}
+
 void initWiFiAndWeb() {
     WiFi.mode(WIFI_STA);
     WiFi.begin(WIFI_STA_SSID, WIFI_STA_PASS);
@@ -568,6 +707,7 @@ void initWiFiAndWeb() {
     webServer.on("/api/telemetry.csv", HTTP_GET, handleDownloadCsv);
     webServer.on("/api/clear_log", HTTP_POST, handleClearCsv);
     webServer.on("/api/toggle_log", HTTP_POST, handleToggleCsvRec);
+    webServer.on("/api/slots", HTTP_GET, handleApiSlots);
 
     webServer.begin();
     if (MDNS.begin("ecu-bridge")) {
@@ -578,6 +718,9 @@ void initWiFiAndWeb() {
 
 void initBleElm327() {
     NimBLEDevice::init("ECU-Emulator-BLE");
+    NimBLEDevice::setPower(ESP_PWR_LVL_P9); // Максимальная мощность передатчика
+    NimBLEDevice::setMTU(128);
+
     pBleServer = NimBLEDevice::createServer();
     pBleServer->setCallbacks(new ElmBleServerCallbacks());
 
@@ -595,9 +738,14 @@ void initBleElm327() {
 
     pService->start();
 
+    // Формируем корректный рекламный пакет для NimBLE 2.x (Имя + 16-битный UUID FFF0)
+    NimBLEAdvertisementData advData;
+    advData.setFlags(BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP);
+    advData.setName("ECU-Emulator-BLE");
+    advData.addServiceUUID(ELM_SERVICE_UUID);
+
     NimBLEAdvertising* pAdv = NimBLEDevice::getAdvertising();
-    pAdv->addServiceUUID(ELM_SERVICE_UUID);
-    pAdv->setName("ECU-Emulator-BLE");
+    pAdv->setAdvertisementData(advData);
     pAdv->start();
 }
 
@@ -720,8 +868,8 @@ void loop() {
                             diagState.histRpm[diagState.histIdx]  = diagState.rpm;
                             diagState.histLoad[diagState.histIdx] = diagState.load;
                             diagState.histMap[diagState.histIdx]  = diagState.mapKpa;
+                            diagState.histThr[diagState.histIdx]  = diagState.throttle;
                             diagState.histIdx = (diagState.histIdx + 1) % WINDOW_SIZE;
-                            diagState.histThr[diagState.histIdx] = diagState.throttle;
                             if (diagState.histCount < WINDOW_SIZE) diagState.histCount++;
 
                             RunTinyMlInference();

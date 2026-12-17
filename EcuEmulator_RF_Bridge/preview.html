@@ -93,17 +93,14 @@
     </div>
 
     <div class="card">
-      <div style="font-weight:700; font-size:15px; margin-bottom:4px;">📂 Переключение профилей во Flash (слоты 0..7)</div>
-      <div class="sub">Загружает сохранённый профиль автомобиля из W25Q128 на лету</div>
-      <div class="remote-grid">
-        <button type="button" class="rem-btn" onclick="sendRemoteCmd(0x01, 0, 'Загрузка слота #0')">📁 Слот #0</button>
-        <button type="button" class="rem-btn" onclick="sendRemoteCmd(0x01, 1, 'Загрузка слота #1')">📁 Слот #1</button>
-        <button type="button" class="rem-btn" onclick="sendRemoteCmd(0x01, 2, 'Загрузка слота #2')">📁 Слот #2</button>
-        <button type="button" class="rem-btn" onclick="sendRemoteCmd(0x01, 3, 'Загрузка слота #3')">📁 Слот #3</button>
-        <button type="button" class="rem-btn" onclick="sendRemoteCmd(0x01, 4, 'Загрузка слота #4')">📁 Слот #4</button>
-        <button type="button" class="rem-btn" onclick="sendRemoteCmd(0x01, 5, 'Загрузка слота #5')">📁 Слот #5</button>
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:4px;">
+        <span style="font-weight:700; font-size:15px;">📂 Профили во Flash (W25Q128)</span>
+        <button type="button" onclick="loadFlashSlots()" style="background:#334155; padding:6px 12px; font-size:12px;">🔄 Обновить список</button>
       </div>
+      <div id="slotsInfoText" class="sub">Нажмите «Обновить список», чтобы считать слоты из STM32</div>
+      <div id="dynamicSlotsGrid" class="remote-grid"></div>
     </div>
+
   </div>
 
   <div id="verdictCard" class="card">
@@ -219,6 +216,57 @@ const CH_META = {
   stft1:  { color: '#f472b6', min: -30, max: 30,   label: 'STFT' }
 };
 
+const MAKE_NAMES = {
+  1: 'Chevrolet', 2: 'Ford', 3: 'GM', 4: 'Chrysler', 5: 'Toyota',
+  6: 'Honda', 7: 'Nissan', 8: 'Hyundai', 9: 'Kia', 10: 'Mazda',
+  11: 'Mitsubishi', 12: 'Changan', 13: 'Geely', 14: 'Chery', 15: 'Haval',
+  16: 'VW', 17: 'Audi', 18: 'BMW', 19: 'Mercedes', 20: 'Skoda',
+  21: 'Renault', 22: 'Peugeot', 23: 'Lada (ВАЗ)', 24: 'UAZ', 25: 'GAZ',
+  255: 'Generic'
+};
+
+async function loadFlashSlots() {
+  const infoEl = document.getElementById('slotsInfoText');
+  const gridEl = document.getElementById('dynamicSlotsGrid');
+  infoEl.textContent = '⏳ Чтение каталога слотов из W25Q128...';
+
+  try {
+        const data = {
+      ok: true,
+      slots: [
+        { idx: 0, makeCode: 2,  model: "Focus",   uid: "A1B2C3D4" },
+        { idx: 1, makeCode: 12, model: "CS35Plus", uid: "0048F912" },
+        { idx: 2, makeCode: 5,  model: "Camry",   uid: "7E3190AB" },
+        { idx: 3, makeCode: 23, model: "Vesta",   uid: "19C4D801" }
+      ]
+    };
+
+    if (!data.ok) {
+      infoEl.textContent = `❌ ${data.msg || 'Ошибка чтения каталога'}`;
+      gridEl.innerHTML = '';
+      return;
+    }
+
+    if (!data.slots || data.slots.length === 0) {
+      infoEl.textContent = 'Во Flash-памяти STM32 нет сохранённых профилей';
+      gridEl.innerHTML = '';
+      return;
+    }
+
+    infoEl.textContent = `Найдено профилей в памяти: ${data.slots.length}`;
+    gridEl.innerHTML = data.slots.map(s => {
+      const make = MAKE_NAMES[s.makeCode] || `ID 0x${s.makeCode.toString(16).toUpperCase()}`;
+      const title = `${make} ${s.model}`.trim();
+      return `<button type="button" class="rem-btn" onclick="sendRemoteCmd(0x01, ${s.idx}, 'Загрузка слота #${s.idx} (${title})')">
+        <div>📁 #${s.idx} • ${title}</div>
+        <div style="font-size:11px; color:#94a3b8; margin-top:4px;">UID: ${s.uid}</div>
+      </button>`;
+    }).join('');
+  } catch (e) {
+    infoEl.textContent = '❌ Ошибка запроса списка слотов';
+  }
+}
+
 function toggleCh(key, btn) {
   scopeEnabled[key] = !scopeEnabled[key];
   btn.classList.toggle('active', scopeEnabled[key]);
@@ -290,8 +338,10 @@ async function pollApi() {
   try {
     const r = await fetch('/api/diag');
     // Заглушка данных на 24 класса для предпросмотра в браузере:
+    const t = Date.now() / 1000;
     const d = {
       hasLink: true,
+      carMode: false,
       bestClass: 1,
       vin: "1FA6P8CF5H5100001",
       dtcs: "P0301, P0300",
@@ -323,13 +373,13 @@ async function pollApi() {
         0.000  // 23: Сбой датчика детонации
       ],
       pids: {
-        rpm: 750,
-        load: 39.0,
+        rpm: 750 + Math.sin(t * 2.5) * 45,
+        load: 39.0 + Math.sin(t * 2.5) * 3.5,
         ect: 92,
-        stft1: 17.2,
+        stft1: 17.2 + Math.cos(t * 1.8) * 1.8,
         ltft1: 11.7,
         fuelPress: 360,
-        mapKpa: 48,
+        mapKpa: 48 + Math.sin(t * 2.5) * 3.0,
         speed: 0,
         timing: 9.0,
         maf: 3.80,
@@ -483,12 +533,19 @@ async function askCloudAi() {
   }
 }
 
+let slotsLoadedOnce = false;
+
 function switchTab(tab) {
   const isDiag = (tab === 'diag');
   document.getElementById('tabDiag').style.display = isDiag ? 'block' : 'none';
   document.getElementById('tabRemote').style.display = isDiag ? 'none' : 'block';
   document.getElementById('btnTabDiag').classList.toggle('active', isDiag);
   document.getElementById('btnTabRemote').classList.toggle('active', !isDiag);
+
+  if (!isDiag && !slotsLoadedOnce) {
+    slotsLoadedOnce = true;
+    loadFlashSlots();
+  }
 }
 
 async function sendRemoteCmd(cmd, arg, label) {
@@ -510,7 +567,56 @@ async function sendRemoteCmd(cmd, arg, label) {
 
 async function toggleTelemetryLog() {
   const r = await fetch('/api/toggle_log', { method: 'POST' });
-  const d = await r.json();
+  // Заглушка данных на 24 класса для предпросмотра в браузере:
+    const t = Date.now() / 1000;
+    const d = {
+      hasLink: true,
+      carMode: false,
+      bestClass: 1,
+      vin: "1FA6P8CF5H5100001",
+      dtcs: "P0301, P0300",
+      modelSrc: "LittleFS (OTA)",
+      probs: [
+        0.002, // 0: Норма
+        0.914, // 1: Пропуски зажигания / износ свечи (лидер 91.4%)
+        0.042, // 2: Отказ катушки зажигания (4.2%)
+        0.015, // 3: Подсос воздуха (1.5%)
+        0.008, // 4: Утечка вакуума ВУТ (0.8%)
+        0.001, // 5: Перелив топлива
+        0.004, // 6: Забитые форсунки (0.4%)
+        0.003, // 7: Падение давления топлива (0.3%)
+        0.001, // 8: Завышенное давление топлива
+        0.002, // 9: ДМРВ занижает (0.2%)
+        0.001, // 10: ДМРВ завышает
+        0.001, // 11: Неисправность ДАД
+        0.001, // 12: Сбой ДПДЗ
+        0.001, // 13: Подклинивание РХХ
+        0.002, // 14: Неисправность B1S1 (0.2%)
+        0.001, // 15: Неисправность B1S2
+        0.001, // 16: Деградация катализатора
+        0.000, // 17: Забит катализатор
+        0.000, // 18: EGR открыт
+        0.000, // 19: EGR закрыт
+        0.000, // 20: Перегрев двигателя
+        0.000, // 21: Термостат открыт
+        0.000, // 22: Неисправность IAT
+        0.000  // 23: Сбой датчика детонации
+      ],
+      pids: {
+        rpm: 750 + Math.sin(t * 2.5) * 45,
+        load: 39.0 + Math.sin(t * 2.5) * 3.5,
+        ect: 92,
+        stft1: 17.2 + Math.cos(t * 1.8) * 1.8,
+        ltft1: 11.7,
+        fuelPress: 360,
+        mapKpa: 48 + Math.sin(t * 2.5) * 3.0,
+        speed: 0,
+        timing: 9.0,
+        maf: 3.80,
+        throttle: 16.5,
+        misfire: 42
+      }
+    };
   const badge = document.getElementById('logRecBadge');
   const btn = document.getElementById('toggleLogBtn');
   badge.textContent = d.recording ? '● Запись активна (1 Гц)' : '⏸ Запись на паузе';

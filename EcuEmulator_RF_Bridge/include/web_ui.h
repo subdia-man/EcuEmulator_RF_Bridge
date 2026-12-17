@@ -97,17 +97,14 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     </div>
 
     <div class="card">
-      <div style="font-weight:700; font-size:15px; margin-bottom:4px;">📂 Переключение профилей во Flash (слоты 0..7)</div>
-      <div class="sub">Загружает сохранённый профиль автомобиля из W25Q128 на лету</div>
-      <div class="remote-grid">
-        <button type="button" class="rem-btn" onclick="sendRemoteCmd(0x01, 0, 'Загрузка слота #0')">📁 Слот #0</button>
-        <button type="button" class="rem-btn" onclick="sendRemoteCmd(0x01, 1, 'Загрузка слота #1')">📁 Слот #1</button>
-        <button type="button" class="rem-btn" onclick="sendRemoteCmd(0x01, 2, 'Загрузка слота #2')">📁 Слот #2</button>
-        <button type="button" class="rem-btn" onclick="sendRemoteCmd(0x01, 3, 'Загрузка слота #3')">📁 Слот #3</button>
-        <button type="button" class="rem-btn" onclick="sendRemoteCmd(0x01, 4, 'Загрузка слота #4')">📁 Слот #4</button>
-        <button type="button" class="rem-btn" onclick="sendRemoteCmd(0x01, 5, 'Загрузка слота #5')">📁 Слот #5</button>
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:4px;">
+        <span style="font-weight:700; font-size:15px;">📂 Профили во Flash (W25Q128)</span>
+        <button type="button" onclick="loadFlashSlots()" style="background:#334155; padding:6px 12px; font-size:12px;">🔄 Обновить список</button>
       </div>
+      <div id="slotsInfoText" class="sub">Нажмите «Обновить список», чтобы считать слоты из STM32</div>
+      <div id="dynamicSlotsGrid" class="remote-grid"></div>
     </div>
+
   </div>
 
   <div id="verdictCard" class="card">
@@ -222,6 +219,50 @@ const CH_META = {
   mapKpa: { color: '#f59e0b', min: 15,  max: 110,  label: 'MAP' },
   stft1:  { color: '#f472b6', min: -30, max: 30,   label: 'STFT' }
 };
+
+const MAKE_NAMES = {
+  1: 'Chevrolet', 2: 'Ford', 3: 'GM', 4: 'Chrysler', 5: 'Toyota',
+  6: 'Honda', 7: 'Nissan', 8: 'Hyundai', 9: 'Kia', 10: 'Mazda',
+  11: 'Mitsubishi', 12: 'Changan', 13: 'Geely', 14: 'Chery', 15: 'Haval',
+  16: 'VW', 17: 'Audi', 18: 'BMW', 19: 'Mercedes', 20: 'Skoda',
+  21: 'Renault', 22: 'Peugeot', 23: 'Lada (ВАЗ)', 24: 'UAZ', 25: 'GAZ',
+  255: 'Generic'
+};
+
+async function loadFlashSlots() {
+  const infoEl = document.getElementById('slotsInfoText');
+  const gridEl = document.getElementById('dynamicSlotsGrid');
+  infoEl.textContent = '⏳ Чтение каталога слотов из W25Q128...';
+
+  try {
+    const r = await fetch('/api/slots');
+    const data = await r.json();
+
+    if (!data.ok) {
+      infoEl.textContent = `❌ ${data.msg || 'Ошибка чтения каталога'}`;
+      gridEl.innerHTML = '';
+      return;
+    }
+
+    if (!data.slots || data.slots.length === 0) {
+      infoEl.textContent = 'Во Flash-памяти STM32 нет сохранённых профилей';
+      gridEl.innerHTML = '';
+      return;
+    }
+
+    infoEl.textContent = `Найдено профилей в памяти: ${data.slots.length}`;
+    gridEl.innerHTML = data.slots.map(s => {
+      const make = MAKE_NAMES[s.makeCode] || `ID 0x${s.makeCode.toString(16).toUpperCase()}`;
+      const title = `${make} ${s.model}`.trim();
+      return `<button type="button" class="rem-btn" onclick="sendRemoteCmd(0x01, ${s.idx}, 'Загрузка слота #${s.idx} (${title})')">
+        <div>📁 #${s.idx} • ${title}</div>
+        <div style="font-size:11px; color:#94a3b8; margin-top:4px;">UID: ${s.uid}</div>
+      </button>`;
+    }).join('');
+  } catch (e) {
+    infoEl.textContent = '❌ Ошибка запроса списка слотов';
+  }
+}
 
 function toggleCh(key, btn) {
   scopeEnabled[key] = !scopeEnabled[key];
@@ -440,12 +481,19 @@ async function askCloudAi() {
   }
 }
 
+let slotsLoadedOnce = false;
+
 function switchTab(tab) {
   const isDiag = (tab === 'diag');
   document.getElementById('tabDiag').style.display = isDiag ? 'block' : 'none';
   document.getElementById('tabRemote').style.display = isDiag ? 'none' : 'block';
   document.getElementById('btnTabDiag').classList.toggle('active', isDiag);
   document.getElementById('btnTabRemote').classList.toggle('active', !isDiag);
+
+  if (!isDiag && !slotsLoadedOnce) {
+    slotsLoadedOnce = true;
+    loadFlashSlots();
+  }
 }
 
 async function sendRemoteCmd(cmd, arg, label) {
