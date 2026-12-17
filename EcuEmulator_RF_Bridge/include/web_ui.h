@@ -60,7 +60,23 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
   .widget-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; max-height: 220px; overflow-y: auto; }
   .w-item { display: flex; justify-content: space-between; align-items: center; background: #0f172a; border: 1px solid #334155; padding: 6px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; }
   .w-item.selected { border-color: #38bdf8; background: rgba(56, 189, 248, 0.12); }
-  .code-out { width: 100%; height: 150px; background: #090d16; color: #86efac; border: 1px solid #334155; border-radius: 8px; padding: 10px; font-family: monospace; font-size: 11.5px; margin-top: 10px; box-sizing: border-box; }
+  .code-out {
+    width: 100%;
+    height: 170px;
+    min-height: 110px;
+    max-height: 600px;
+    resize: vertical;
+    background: #090d16;
+    color: #86efac;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 10px;
+    font-family: monospace;
+    font-size: 12px;
+    line-height: 1.45;
+    margin-top: 10px;
+    box-sizing: border-box;
+  }
 
   /* Единый тёмный стиль ползунков прокрутки (Chrome/Edge/Safari + Firefox) */
   * {
@@ -275,12 +291,22 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       </div>
 
       <div id="widgetListBox" class="widget-list"></div>
-
-      <div style="margin-top:12px; display:flex; justify-content:space-between; align-items:center;">
-        <span style="font-weight:700; font-size:13px;">💻 Генератор C++ кода (Adafruit_GFX / TFT_eSPI / U8g2)</span>
-        <button type="button" onclick="generateLcdCppCode()" style="background:#16a34a; padding:6px 12px; font-size:12px;">Сгенерировать C++ код</button>
+        <div style="margin-top:14px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span style="font-weight:700; font-size:13px;">💻 Генератор C/C++:</span>
+          <select id="cppTargetSelect" onchange="generateLcdCppCode()" style="background:#0f172a; border:1px solid #334155; color:#f8fafc; padding:5px 8px; border-radius:6px; font-size:12px;">
+            <option value="stm32_hal">STM32 HAL (ST7789 / C++ драйвер)</option>
+            <option value="adafruit">Arduino / ESP32 (Adafruit_GFX / TFT_eSPI)</option>
+            <option value="u8g2">OLED U8g2 (SSD1306 / SH1106)</option>
+            <option value="lvgl">LVGL v8/v9 (STM32 / ESP32)</option>
+          </select>
+        </div>
+        <div style="display:flex; gap:6px;">
+          <button type="button" onclick="generateLcdCppCode()" style="background:#16a34a; padding:6px 12px; font-size:12px;">⚙️ Сгенерировать</button>
+          <button type="button" id="copyCodeBtn" onclick="copyLcdCode()" style="background:#334155; padding:6px 12px; font-size:12px;">📋 Копировать</button>
+        </div>
       </div>
-      <textarea id="lcdCppOutput" class="code-out" readonly placeholder="Нажмите «Сгенерировать C++ код», чтобы получить готовые команды отрисовки с точными координатами и цветами RGB565..."></textarea>
+      <textarea id="lcdCppOutput" class="code-out" readonly placeholder="Выберите целевую библиотеку и нажмите «Сгенерировать»..."></textarea>
     </div>
   </div>
 
@@ -1066,36 +1092,123 @@ function rgb888To565(hex) {
 }
 
 function generateLcdCppCode() {
+  const target = document.getElementById('cppTargetSelect').value;
+  const bg565 = rgb888To565(lcdConfig.bgColor);
   const lines = [
     `// Сгенерировано в ECU RF-Bridge LCD Designer (${lcdConfig.w}x${lcdConfig.h})`,
-    `void drawTripScreen() {`,
-    `    tft.fillScreen(${rgb888To565(lcdConfig.bgColor)});`
+    `// Платформа: ${document.getElementById('cppTargetSelect').selectedOptions[0].text}`
   ];
-  for (const w of lcdWidgets) {
-    const c565 = lcdConfig.monoColor ? '0xFFFF' : rgb888To565(w.color);
-    if (w.type === 'bar') {
-      lines.push(`    // Шкала ${w.src}`);
-      lines.push(`    tft.drawRect(${w.x}, ${w.y}, ${w.w || 120}, ${Math.max(8, w.scale * 7)}, ${c565});`);
-    } else if (w.type === 'icon') {
-      lines.push(`    // Индикатор Check Engine`);
-      lines.push(`    tft.drawRect(${w.x}, ${w.y}, ${Math.round(28 * w.scale * 0.6)}, ${Math.round(14 * w.scale * 0.6)}, ${c565});`);
-    } else if (w.type === 'gauge') {
-      const r = Math.max(22, w.scale * 16);
-      const cx = w.x + r;
-      const cy = w.y + r;
-      lines.push(`    // Стрелочный прибор ${w.src} (центр ${cx},${cy}, радиус ${r})`);
-      lines.push(`    tft.drawCircle(${cx}, ${cy}, ${r - 2}, ${c565});`);
-      lines.push(`    tft.fillCircle(${cx}, ${cy}, 3, ${c565});`);
-      lines.push(`    // Угол стрелки: ang = 2.79f + ratio * 3.84f; tft.drawLine(${cx}, ${cy}, ${cx} + cos(ang)*${r - 6}, ${cy} + sin(ang)*${r - 6}, 0xF800);`);
-    } else {
-      lines.push(`    tft.setCursor(${w.x}, ${w.y});`);
-      lines.push(`    tft.setTextSize(${w.scale});`);
-      lines.push(`    tft.setTextColor(${c565}, ${rgb888To565(lcdConfig.bgColor)});`);
-      lines.push(`    tft.print("${getWidgetDisplayValue(w)}");`);
+
+  if (target === 'stm32_hal') {
+    lines.push(`void DrawTripScreen_STM32(void) {`);
+    lines.push(`    LCD_FillScreen(${bg565});`);
+    for (const w of lcdWidgets) {
+      const c565 = lcdConfig.monoColor ? '0xFFFF' : rgb888To565(w.color);
+      if (w.type === 'bar') {
+        const bh = Math.max(8, w.scale * 7);
+        lines.push(`    // Шкала: ${w.src}`);
+        lines.push(`    LCD_DrawRect(${w.x}, ${w.y}, ${w.w || 120}, ${bh}, ${c565});`);
+        lines.push(`    LCD_FillRect(${w.x + 2}, ${w.y + 2}, (uint16_t)((${(w.w || 120) - 4}) * ratio_${w.src}), ${bh - 4}, ${c565});`);
+      } else if (w.type === 'gauge') {
+        const r = Math.max(22, w.scale * 16);
+        const cx = w.x + r, cy = w.y + r;
+        lines.push(`    // Стрелочный прибор: ${w.src}`);
+        lines.push(`    LCD_DrawCircle(${cx}, ${cy}, ${r - 2}, ${c565});`);
+        lines.push(`    float ang_${w.id} = 2.7925f + ratio_${w.src} * 3.8397f;`);
+        lines.push(`    LCD_DrawLine(${cx}, ${cy}, ${cx} + (int)(cosf(ang_${w.id}) * ${r - 6}), ${cy} + (int)(sinf(ang_${w.id}) * ${r - 6}), 0xF800);`);
+      } else if (w.type === 'icon') {
+        lines.push(`    LCD_DrawRect(${w.x}, ${w.y}, ${Math.round(28 * w.scale * 0.6)}, ${Math.round(14 * w.scale * 0.6)}, hasFault ? 0xF800 : 0x3186);`);
+      } else {
+        lines.push(`    LCD_DrawString(${w.x}, ${w.y}, "${getWidgetDisplayValue(w)}", ${w.scale}, ${c565}, ${bg565});`);
+      }
     }
+    lines.push(`}`);
+  } else if (target === 'u8g2') {
+    lines.push(`void drawTripScreen_U8g2(U8G2 &u8g2) {`);
+    lines.push(`    u8g2.clearBuffer();`);
+    for (const w of lcdWidgets) {
+      const fontName = (w.scale >= 3) ? 'u8g2_font_logisoso18_tf' : (w.scale === 2 ? 'u8g2_font_7x14B_tf' : 'u8g2_font_6x10_tf');
+      if (w.type === 'bar') {
+        const bh = Math.max(8, w.scale * 7);
+        lines.push(`    u8g2.drawFrame(${w.x}, ${w.y}, ${w.w || 120}, ${bh});`);
+        lines.push(`    u8g2.drawBox(${w.x + 2}, ${w.y + 2}, (int)((${(w.w || 120) - 4}) * ratio_${w.src}), ${bh - 4});`);
+      } else if (w.type === 'gauge') {
+        const r = Math.max(22, w.scale * 16);
+        const cx = w.x + r, cy = w.y + r;
+        lines.push(`    u8g2.drawCircle(${cx}, ${cy}, ${r - 2}, U8G2_DRAW_UPPER_LEFT | U8G2_DRAW_UPPER_RIGHT);`);
+        lines.push(`    float ang_${w.id} = 2.7925f + ratio_${w.src} * 3.8397f;`);
+        lines.push(`    u8g2.drawLine(${cx}, ${cy}, ${cx} + cosf(ang_${w.id}) * ${r - 6}, ${cy} + sinf(ang_${w.id}) * ${r - 6});`);
+      } else if (w.type === 'icon') {
+        lines.push(`    u8g2.drawFrame(${w.x}, ${w.y}, ${Math.round(28 * w.scale * 0.6)}, ${Math.round(14 * w.scale * 0.6)});`);
+      } else {
+        lines.push(`    u8g2.setFont(${fontName});`);
+        lines.push(`    u8g2.drawStr(${w.x}, ${w.y + w.scale * 8}, "${getWidgetDisplayValue(w)}");`);
+      }
+    }
+    lines.push(`    u8g2.sendBuffer();`);
+    lines.push(`}`);
+  } else if (target === 'lvgl') {
+    lines.push(`void createTripUI_LVGL(lv_obj_t *parent) {`);
+    lines.push(`    lv_obj_set_style_bg_color(parent, lv_color_hex(0x${lcdConfig.bgColor.slice(1)}), 0);`);
+    for (const w of lcdWidgets) {
+      const hexCol = (lcdConfig.monoColor ? lcdConfig.monoColor : w.color).slice(1);
+      if (w.type === 'bar') {
+        lines.push(`    lv_obj_t *bar_${w.id} = lv_bar_create(parent);`);
+        lines.push(`    lv_obj_set_pos(bar_${w.id}, ${w.x}, ${w.y});`);
+        lines.push(`    lv_obj_set_size(bar_${w.id}, ${w.w || 120}, ${Math.max(8, w.scale * 7)});`);
+      } else if (w.type === 'gauge') {
+        const d = Math.max(22, w.scale * 16) * 2;
+        lines.push(`    lv_obj_t *arc_${w.id} = lv_arc_create(parent);`);
+        lines.push(`    lv_obj_set_pos(arc_${w.id}, ${w.x}, ${w.y});`);
+        lines.push(`    lv_obj_set_size(arc_${w.id}, ${d}, ${d});`);
+        lines.push(`    lv_arc_set_bg_angles(arc_${w.id}, 160, 20);`);
+      } else {
+        lines.push(`    lv_obj_t *lbl_${w.id} = lv_label_create(parent);`);
+        lines.push(`    lv_obj_set_pos(lbl_${w.id}, ${w.x}, ${w.y});`);
+        lines.push(`    lv_obj_set_style_text_color(lbl_${w.id}, lv_color_hex(0x${hexCol}), 0);`);
+        lines.push(`    lv_label_set_text(lbl_${w.id}, "${getWidgetDisplayValue(w)}");`);
+      }
+    }
+    lines.push(`}`);
+  } else {
+    // Arduino / ESP32 Adafruit_GFX / TFT_eSPI
+    lines.push(`void drawTripScreen_GFX() {`);
+    lines.push(`    tft.fillScreen(${bg565});`);
+    for (const w of lcdWidgets) {
+      const c565 = lcdConfig.monoColor ? '0xFFFF' : rgb888To565(w.color);
+      if (w.type === 'bar') {
+        const bh = Math.max(8, w.scale * 7);
+        lines.push(`    tft.drawRect(${w.x}, ${w.y}, ${w.w || 120}, ${bh}, ${c565});`);
+        lines.push(`    tft.fillRect(${w.x + 2}, ${w.y + 2}, (int)((${(w.w || 120) - 4}) * ratio_${w.src}), ${bh - 4}, ${c565});`);
+      } else if (w.type === 'gauge') {
+        const r = Math.max(22, w.scale * 16);
+        const cx = w.x + r, cy = w.y + r;
+        lines.push(`    tft.drawCircle(${cx}, ${cy}, ${r - 2}, ${c565});`);
+        lines.push(`    float ang_${w.id} = 2.7925f + ratio_${w.src} * 3.8397f;`);
+        lines.push(`    tft.drawLine(${cx}, ${cy}, ${cx} + cosf(ang_${w.id}) * ${r - 6}, ${cy} + sinf(ang_${w.id}) * ${r - 6}, 0xF800);`);
+      } else if (w.type === 'icon') {
+        lines.push(`    tft.drawRect(${w.x}, ${w.y}, ${Math.round(28 * w.scale * 0.6)}, ${Math.round(14 * w.scale * 0.6)}, ${c565});`);
+      } else {
+        lines.push(`    tft.setCursor(${w.x}, ${w.y});`);
+        lines.push(`    tft.setTextSize(${w.scale});`);
+        lines.push(`    tft.setTextColor(${c565}, ${bg565});`);
+        lines.push(`    tft.print("${getWidgetDisplayValue(w)}");`);
+      }
+    }
+    lines.push(`}`);
   }
-  lines.push(`}`);
+
   document.getElementById('lcdCppOutput').value = lines.join('\n');
+}
+
+function copyLcdCode() {
+  const out = document.getElementById('lcdCppOutput');
+  const btn = document.getElementById('copyCodeBtn');
+  if (!out.value) generateLcdCppCode();
+  out.select();
+  navigator.clipboard?.writeText(out.value);
+  btn.textContent = '✅ Скопировано!';
+  setTimeout(() => { btn.textContent = '📋 Копировать'; }, 1800);
 }
 
 // Drag & Drop виджетов мышкой / пальцем по виртуальному экрану
