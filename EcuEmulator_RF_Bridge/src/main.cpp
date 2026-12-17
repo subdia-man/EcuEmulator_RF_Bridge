@@ -276,10 +276,20 @@ void handleApiCmd() {
         ? static_cast<uint16_t>(strtoul(webServer.arg("arg").c_str(), nullptr, 0))
         : 0;
 
-    // Приостанавливаем фоновый опросник на 1 цикл, чтобы не перемешать байты
+    // 1. Останавливаем фоновый опросник и вычищаем остатки ответов из Serial1
     bgPollActive = false;
+    delay(20);
+    while (Serial1.available()) Serial1.read();
 
-    uint8_t pkt[5] = {
+    // 2. Гарантированно возвращаем CDCProtocolTransceiver STM32 из UPLOAD_CATALOG в DEFAULT
+    const uint8_t resetCmd[3] = { 0xAA, 0xFF, 0x06 };
+    Serial1.write(resetCmd, 3);
+    delay(15);
+    while (Serial1.available()) Serial1.read();
+
+    // 3. Отправляем команду веб-пульта: [0xAA, 0xBB, cmd, argH, argL, 0x06]
+    uint8_t pkt[6] = {
+        0xAA,
         0xBB,
         cmd,
         static_cast<uint8_t>((arg >> 8) & 0xFF),
@@ -287,6 +297,8 @@ void handleApiCmd() {
         0x06
     };
     Serial1.write(pkt, sizeof(pkt));
+    delay(15);
+    while (Serial1.available()) Serial1.read();
 
     webServer.send(200, "application/json", "{\"ok\":true}");
 }
@@ -457,6 +469,10 @@ void handleApiSlots() {
     }
 
     json += "]}";
+
+    const uint8_t exitCatalog[3] = { 0xAA, 0xFF, 0x06 }; 
+    Serial1.write(exitCatalog, 3);
+    
     webServer.send(200, "application/json", json);
 }
 
