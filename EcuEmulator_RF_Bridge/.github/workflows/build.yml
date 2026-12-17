@@ -33,10 +33,13 @@ jobs:
             ~/.platformio/.cache
           key: ${{ runner.os }}-pio-${{ hashFiles('EcuEmulator_RF_Bridge/platformio.ini') }}
 
-      - name: Сборка прошивки PlatformIO
+      - name: Установка PlatformIO и запуск юнит-тестов
         run: |
           pip install platformio
-          pio run
+          pio test -e native
+
+      - name: Сборка прошивки ESP32-S3
+        run: pio run -e heltec_wifi_lora_32_V3
 
       - name: Сохранение артефактов (firmware.bin и model.bin)
         uses: actions/upload-artifact@v4
