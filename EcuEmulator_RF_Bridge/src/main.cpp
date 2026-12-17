@@ -567,6 +567,87 @@ void handleToggleCsvRec() {
     webServer.send(200, "application/json", resp);
 }
 
+// Вспомогательная функция ожидания ответа от STM32 при чтении каталога слотов
+int ReadSerial1Exact(uint8_t* dst, int targetLen, uint32_t timeoutMs) {
+    int got = 0;
+    uint32_t startMs = millis();
+    while (got < targetLen && (millis() - startMs) < timeoutMs) {
+        if (Serial1.available()) {
+            dst[got++] = static_cast<uint8_t>(Serial1.read());
+        } else {
+            delay(1);
+        }
+    }
+    return got;
+}
+
+void handleApiSlots() {
+    // 1. Приостанавливаем фоновый опросник PID и вычищаем хвосты из буфера UART
+    bgPollActive = false;
+    delay(15);
+    while (Serial1.available()) Serial1.read();
+
+    // 2. Входим в режим чтения каталога Flash: [0xAA, 0xBB, 0x06] -> ждём [0xAA, 0x00, 0x06]
+    const uint8_t cmdEnter[3] = { 0xAA, 0xBB, 0x06 };
+    Serial1.write(cmdEnter, 3);
+
+    uint8_t ack[3] = {0};
+    if (ReadSerial1Exact(ack, 3, 400) != 3 || ack[0] != 0xAA || ack[1] != 0x00 || ack[2] != 0x06) {
+        webServer.send(200, "application/json", "{\"ok\":false,\"msg\":\"Нет ответа каталога от STM32\",\"slots\":[]}");
+        return;
+    }
+
+    // 3. Поочерёдно запрашиваем слоты командой [0xAA, 0xB1, 0x06]
+    String json = "{\"ok\":true,\"slots\":[";
+    const uint8_t cmdNext[3] = { 0xAA, 0xB1, 0x06 };
+    uint8_t slotIdx = 0;
+
+    while (slotIdx < 64) {
+        Serial1.write(cmdNext, 3);
+
+        // Читаем первые 3 байта: либо конец списка [0xAA, 0x00, 0x06], либо начало 17-байтового дескриптора
+        uint8_t head[3] = {0};
+        if (ReadSerial1Exact(head, 3, 400) != 3 || head[0] != 0xAA) {
+            break;
+        }
+        if (head[1] == 0x00 && head[2] == 0x06) {
+            break; // Достигнут конец списка слотов
+        }
+
+        // Дочитываем оставшиеся 14 байт 17-байтового дескриптора SlotDescriptor
+        uint8_t tail[14] = {0};
+        if (ReadSerial1Exact(tail, 14, 400) != 14) {
+            break;
+        }
+
+        uint8_t makeCode = head[1];
+        char modelStr[9] = {0};
+        modelStr[0] = static_cast<char>(head[2]);
+        memcpy(modelStr + 1, tail, 7);
+        // Убираем хвостовые пробелы
+        for (int k = 7; k >= 0; --k) {
+            if (modelStr[k] == ' ' || modelStr[k] == '\0') modelStr[k] = '\0';
+            else break;
+        }
+
+        uint32_t uid = (static_cast<uint32_t>(tail[7]) << 24) |
+                       (static_cast<uint32_t>(tail[8]) << 16) |
+                       (static_cast<uint32_t>(tail[9]) << 8)  |
+                        static_cast<uint32_t>(tail[10]);
+
+        if (slotIdx > 0) json += ",";
+        char itemBuf[128];
+        snprintf(itemBuf, sizeof(itemBuf),
+                 "{\"idx\":%u,\"makeCode\":%u,\"model\":\"%s\",\"uid\":\"%08lX\"}",
+                 slotIdx, makeCode, modelStr, (unsigned long)uid);
+        json += itemBuf;
+        slotIdx++;
+    }
+
+    json += "]}";
+    webServer.send(200, "application/json", json);
+}
+
 void initWiFiAndWeb() {
     WiFi.mode(WIFI_STA);
     WiFi.begin(WIFI_STA_SSID, WIFI_STA_PASS);
@@ -626,6 +707,7 @@ void initWiFiAndWeb() {
     webServer.on("/api/telemetry.csv", HTTP_GET, handleDownloadCsv);
     webServer.on("/api/clear_log", HTTP_POST, handleClearCsv);
     webServer.on("/api/toggle_log", HTTP_POST, handleToggleCsvRec);
+    webServer.on("/api/slots", HTTP_GET, handleApiSlots);
 
     webServer.begin();
     if (MDNS.begin("ecu-bridge")) {
