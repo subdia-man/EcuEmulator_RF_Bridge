@@ -58,7 +58,16 @@
 
   <div class="tabs">
     <button type="button" id="btnTabDiag" class="tab-btn active" onclick="switchTab('diag')">🧠 AI-Диагностика</button>
-    <button type="button" id="btnTabRemote" class="tab-btn" onclick="switchTab('remote')">🎛️ Веб-пульт стенда</button>
+    <button type="button" id="btnTabRemote" class="tab-btn" onclick="switchTab('remote')">🎛️ Веб-пульт</button>
+  </div>
+
+  <!-- Выбор режима работы RF Bridge: с эмулятором или реальным авто -->
+  <div class="card" style="padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+    <span id="modeLabel" style="font-size: 13px; font-weight: 700;">Режим: —</span>
+    <div style="display: flex; gap: 6px;">
+      <button type="button" id="btnModeBench" onclick="setDeviceMode(0)" style="background:#334155; padding:6px 10px; font-size:12px;">🏠 EmuHW (STM32)</button>
+      <button type="button" id="btnModeCar" onclick="setDeviceMode(1)" style="background:#334155; padding:6px 10px; font-size:12px;">🚗 Авто (ELM327 BLE)</button>
+    </div>
   </div>
 
   <!-- ВКЛАДКА 1: ДИАГНОСТИКА (сюда помещаются все текущие карточки диагностики) -->
@@ -81,7 +90,7 @@
 
     <div class="card">
       <div style="font-weight:700; font-size:15px; margin-bottom:4px;">🚨 Вброс неисправности DTC (тест сканера и AI)</div>
-      <div class="sub">Мгновенно добавляет код ошибки в ЭБУ и зажигает Check Engine</div>
+      <div class="sub">Добавляет код ошибки в ЭБУ и зажигает Check Engine</div>
       <div class="remote-grid">
         <button type="button" class="rem-btn danger" onclick="sendRemoteCmd(0x02, 0x0301, 'Вброс P0301 (Пропуск цил. 1)')">🔥 P0301 — Пропуск цил. 1</button>
         <button type="button" class="rem-btn danger" onclick="sendRemoteCmd(0x02, 0x0300, 'Вброс P0300 (Множ. пропуски)')">🔥 P0300 — Множ. пропуски</button>
@@ -231,7 +240,7 @@ async function loadFlashSlots() {
   infoEl.textContent = '⏳ Чтение каталога слотов из W25Q128...';
 
   try {
-        const data = {
+    const data = {
       ok: true,
       slots: [
         { idx: 0, makeCode: 2,  model: "Focus",   uid: "A1B2C3D4" },
@@ -336,7 +345,6 @@ function drawScope() {
 
 async function pollApi() {
   try {
-    const r = await fetch('/api/diag');
     // Заглушка данных на 24 класса для предпросмотра в браузере:
     const t = Date.now() / 1000;
     const d = {
@@ -387,10 +395,21 @@ async function pollApi() {
         misfire: 42
       }
     };
+
     lastDiagSnapshot = d;
 
     document.getElementById('linkState').textContent = d.hasLink ? '● STM32 ONLINE' : '○ Опрос STM32...';
     document.getElementById('modelSrcBadge').textContent = `Модель: ${d.modelSrc}`;
+
+    const isCar = Boolean(d.carMode);
+    document.getElementById('modeLabel').textContent = isCar
+      ? '🚗 Режим: Сканер авто (ELM327 BLE)'
+      : '🏠 Режим: Ecu Emulator HW STM32';
+    document.getElementById('btnModeBench').style.background = !isCar ? '#0284c7' : '#334155';
+    document.getElementById('btnModeCar').style.background   =  isCar ? '#0284c7' : '#334155';
+    document.getElementById('linkState').textContent = d.hasLink
+      ? (isCar ? '● ELM327 CAR ONLINE' : '● STM32 ONLINE')
+      : (isCar ? '○ Поиск ELM327 BLE...' : '○ Опрос STM32...');
 
     const vc = document.getElementById('verdictCard');
     vc.className = 'card ' + (d.bestClass === 0 ? 'verdict-ok' : 'verdict-fault');
@@ -567,56 +586,7 @@ async function sendRemoteCmd(cmd, arg, label) {
 
 async function toggleTelemetryLog() {
   const r = await fetch('/api/toggle_log', { method: 'POST' });
-  // Заглушка данных на 24 класса для предпросмотра в браузере:
-    const t = Date.now() / 1000;
-    const d = {
-      hasLink: true,
-      carMode: false,
-      bestClass: 1,
-      vin: "1FA6P8CF5H5100001",
-      dtcs: "P0301, P0300",
-      modelSrc: "LittleFS (OTA)",
-      probs: [
-        0.002, // 0: Норма
-        0.914, // 1: Пропуски зажигания / износ свечи (лидер 91.4%)
-        0.042, // 2: Отказ катушки зажигания (4.2%)
-        0.015, // 3: Подсос воздуха (1.5%)
-        0.008, // 4: Утечка вакуума ВУТ (0.8%)
-        0.001, // 5: Перелив топлива
-        0.004, // 6: Забитые форсунки (0.4%)
-        0.003, // 7: Падение давления топлива (0.3%)
-        0.001, // 8: Завышенное давление топлива
-        0.002, // 9: ДМРВ занижает (0.2%)
-        0.001, // 10: ДМРВ завышает
-        0.001, // 11: Неисправность ДАД
-        0.001, // 12: Сбой ДПДЗ
-        0.001, // 13: Подклинивание РХХ
-        0.002, // 14: Неисправность B1S1 (0.2%)
-        0.001, // 15: Неисправность B1S2
-        0.001, // 16: Деградация катализатора
-        0.000, // 17: Забит катализатор
-        0.000, // 18: EGR открыт
-        0.000, // 19: EGR закрыт
-        0.000, // 20: Перегрев двигателя
-        0.000, // 21: Термостат открыт
-        0.000, // 22: Неисправность IAT
-        0.000  // 23: Сбой датчика детонации
-      ],
-      pids: {
-        rpm: 750 + Math.sin(t * 2.5) * 45,
-        load: 39.0 + Math.sin(t * 2.5) * 3.5,
-        ect: 92,
-        stft1: 17.2 + Math.cos(t * 1.8) * 1.8,
-        ltft1: 11.7,
-        fuelPress: 360,
-        mapKpa: 48 + Math.sin(t * 2.5) * 3.0,
-        speed: 0,
-        timing: 9.0,
-        maf: 3.80,
-        throttle: 16.5,
-        misfire: 42
-      }
-    };
+  const d = await r.json();
   const badge = document.getElementById('logRecBadge');
   const btn = document.getElementById('toggleLogBtn');
   badge.textContent = d.recording ? '● Запись активна (1 Гц)' : '⏸ Запись на паузе';
@@ -630,6 +600,18 @@ async function clearTelemetryLog() {
   const d = await r.json();
   st.textContent = d.msg || 'Очищено';
   setTimeout(() => { st.textContent = ''; }, 3000);
+}
+
+async function setDeviceMode(mode) {
+  document.getElementById('modeLabel').textContent = '⏳ Переключение и перезагрузка...';
+  try {
+    await fetch('/api/set_mode', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: `car_mode=${mode}`
+    });
+  } catch (e) {}
+  setTimeout(() => location.reload(), 2200);
 }
 
 setInterval(pollApi, 600);
