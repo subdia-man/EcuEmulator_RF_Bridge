@@ -822,17 +822,18 @@ void loop() {
           }
       }
   } else {
-      if (!externalBusy && !bgPollActive && (millis() - lastPollMs >= 120)) {
-          lastPollMs = millis();
-          bgPollActive = true;
-          bgLineLen = 0;
-          currentRoute = ActiveRoute::Elm327;
-          Serial1.print(POLL_COMMANDS[pollStep]);
-      }
-      if (bgPollActive && (millis() - lastPollMs >= 350)) {
-          bgPollActive = false;
-          pollStep = (pollStep + 1) % POLL_CMD_COUNT;
-      }
+    // Ускоренный опрос стенда STM32 на 115200 бод (интервал 15 мс, таймаут 80 мс)
+    if (!externalBusy && !bgPollActive && (millis() - lastPollMs >= 15)) {
+        lastPollMs = millis();
+        bgPollActive = true;
+        bgLineLen = 0;
+        currentRoute = ActiveRoute::Elm327;
+        Serial1.print(POLL_COMMANDS[pollStep]);
+    }
+    if (bgPollActive && (millis() - lastPollMs >= 80)) {
+        bgPollActive = false;
+        pollStep = (pollStep + 1) % POLL_CMD_COUNT;
+    }
   }
 
     // 4. Приём байтов от STM32 (Serial1)
