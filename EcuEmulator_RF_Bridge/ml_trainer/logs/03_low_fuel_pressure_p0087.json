@@ -1,0 +1,45 @@
+{
+  "format": "ECU_EMULATOR_PROFILE_V2",
+  "meta": {
+    "makeCode": 16,
+    "model": "TiguanFP",
+    "uid": "10000003"
+  },
+  "vin": "XW8ZZZ5NZHG100003",
+  "ecuName": "MED17.5-FUEL-LOW",
+  "calId": "06J906026AB",
+  "cvn": "C9410E88",
+  "supportedPids01": "BE3EA813",
+  "supportedPids20": "80000000",
+  "supportedPids40": "40000000",
+  "service01": {
+    "0x04": { "mode": "WAVE", "value": 34, "min": 28, "max": 52, "periodMs": 6000 },
+    "0x05": { "mode": "STATIC", "value": 91, "min": 89, "max": 93, "periodMs": 10000 },
+    "0x06": { "mode": "WAVE", "value": 19.5, "min": 16.0, "max": 23.0, "periodMs": 3000 },
+    "0x07": { "mode": "STATIC", "value": 15.2, "min": 14.0, "max": 16.8, "periodMs": 10000 },
+    "0x0A": { "mode": "WAVE", "value": 195, "min": 175, "max": 215, "periodMs": 4000 },
+    "0x0B": { "mode": "WAVE", "value": 42, "min": 36, "max": 62, "periodMs": 6000 },
+    "0x0C": { "mode": "WAVE", "value": 1450, "min": 780, "max": 2400, "periodMs": 6000 },
+    "0x0D": { "mode": "WAVE", "value": 35, "min": 0, "max": 65, "periodMs": 6000 },
+    "0x0E": { "mode": "WAVE", "value": 12.0, "min": 6.5, "max": 19.0, "periodMs": 6000 },
+    "0x0F": { "mode": "STATIC", "value": 34, "min": 32, "max": 36, "periodMs": 10000 },
+    "0x10": { "mode": "WAVE", "value": 4.80, "min": 2.75, "max": 8.90, "periodMs": 6000 },
+    "0x11": { "mode": "WAVE", "value": 18.0, "min": 13.0, "max": 28.0, "periodMs": 6000 }
+  },
+  "dtc": {
+    "stored": ["P0087", "P0171"],
+    "pending": ["P0087"],
+    "permanent": []
+  },
+  "service05": [
+    { "tid": 7, "sensor": 1, "value": 0.05, "min": 0.02, "max": 0.25 },
+    { "tid": 5, "sensor": 1, "value": 76.0, "min": 10.0, "max": 140.0 },
+    { "tid": 7, "sensor": 2, "value": 0.55, "min": 0.45, "max": 0.85 },
+    { "tid": 5, "sensor": 2, "value": 170.0, "min": 50.0, "max": 300.0 }
+  ],
+  "service06": [
+    { "mid": 162, "tid": 11, "uasid": 1, "val": 3, "min": 0, "max": 15 },
+    { "mid": 163, "tid": 11, "uasid": 1, "val": 2, "min": 0, "max": 15 },
+    { "mid": 33,  "tid": 1,  "uasid": 1, "val": 390, "min": 0, "max": 1000 }
+  ]
+}

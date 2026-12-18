@@ -1,0 +1,45 @@
+{
+  "format": "ECU_EMULATOR_PROFILE_V2",
+  "meta": {
+    "makeCode": 23,
+    "model": "VestaHot",
+    "uid": "10000005"
+  },
+  "vin": "XTAGFL110HY100005",
+  "ecuName": "M86-OVERHEAT",
+  "calId": "I765BH03-HOT",
+  "cvn": "E1094F3B",
+  "supportedPids01": "BE3EA813",
+  "supportedPids20": "80000000",
+  "supportedPids40": "40000000",
+  "service01": {
+    "0x04": { "mode": "STATIC", "value": 28, "min": 25, "max": 31, "periodMs": 5000 },
+    "0x05": { "mode": "RAMP", "value": 114, "min": 111, "max": 121, "periodMs": 12000 },
+    "0x06": { "mode": "WAVE", "value": -2.5, "min": -4.5, "max": 0.5, "periodMs": 3000 },
+    "0x07": { "mode": "STATIC", "value": -1.5, "min": -3.0, "max": 0.0, "periodMs": 10000 },
+    "0x0A": { "mode": "STATIC", "value": 360, "min": 350, "max": 370, "periodMs": 5000 },
+    "0x0B": { "mode": "STATIC", "value": 36, "min": 34, "max": 38, "periodMs": 5000 },
+    "0x0C": { "mode": "WAVE", "value": 820, "min": 790, "max": 850, "periodMs": 4000 },
+    "0x0D": { "mode": "STATIC", "value": 0, "min": 0, "max": 0, "periodMs": 5000 },
+    "0x0E": { "mode": "WAVE", "value": -2.0, "min": -3.5, "max": -0.5, "periodMs": 3500 },
+    "0x0F": { "mode": "STATIC", "value": 49, "min": 46, "max": 52, "periodMs": 10000 },
+    "0x10": { "mode": "STATIC", "value": 2.95, "min": 2.80, "max": 3.10, "periodMs": 5000 },
+    "0x11": { "mode": "STATIC", "value": 13.5, "min": 13.0, "max": 14.0, "periodMs": 5000 }
+  },
+  "dtc": {
+    "stored": ["P0217", "P0480"],
+    "pending": ["P0217"],
+    "permanent": []
+  },
+  "service05": [
+    { "tid": 7, "sensor": 1, "value": 0.12, "min": 0.02, "max": 0.25 },
+    { "tid": 5, "sensor": 1, "value": 74.0, "min": 10.0, "max": 140.0 },
+    { "tid": 7, "sensor": 2, "value": 0.64, "min": 0.45, "max": 0.85 },
+    { "tid": 5, "sensor": 2, "value": 160.0, "min": 50.0, "max": 300.0 }
+  ],
+  "service06": [
+    { "mid": 162, "tid": 11, "uasid": 1, "val": 1, "min": 0, "max": 15 },
+    { "mid": 163, "tid": 11, "uasid": 1, "val": 1, "min": 0, "max": 15 },
+    { "mid": 33,  "tid": 1,  "uasid": 1, "val": 350, "min": 0, "max": 1000 }
+  ]
+}

@@ -1,4 +1,6 @@
 import os
+import csv
+import glob
 import struct
 import numpy as np
 
@@ -242,6 +244,118 @@ def generate_synthetic_dataset(samples_per_class=1800, seed=42):
 
     return np.array(X_list, dtype=np.float32), np.array(y_list, dtype=np.int64)
 
+def load_real_csv_logs(logs_dir, window_size=8, oversample_factor=15):
+    """
+    Читает реальные телеметрические логи (ecu_telemetry.csv), скачанные с RF-Bridge,
+    нарезает их на скользящие окна по 8 замеров (как в ESP32-S3) и возвращает (X_real, y_real).
+    Если имя файла начинается с 'XX_' (например, '00_my_car.csv' или '03_leak.csv'),
+    используется класс XX; иначе берётся столбец class_id из CSV.
+    """
+    if not os.path.isdir(logs_dir):
+        os.makedirs(logs_dir, exist_ok=True)
+        return np.empty((0, 22), dtype=np.float32), np.empty((0,), dtype=np.int64)
+
+    csv_files = sorted(glob.glob(os.path.join(logs_dir, "*.csv")))
+    if not csv_files:
+        return np.empty((0, 22), dtype=np.float32), np.empty((0,), dtype=np.int64)
+
+    X_real, y_real = [], []
+
+    for fpath in csv_files:
+        fname = os.path.basename(fpath)
+        forced_cls = None
+        if len(fname) >= 3 and fname[:2].isdigit() and fname[2] == '_':
+            val = int(fname[:2])
+            if 0 <= val < len(CLASS_NAMES):
+                forced_cls = val
+
+        rows = []
+        with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+            sample = f.read(1024)
+            f.seek(0)
+            delim = ";" if sample.count(";") >= sample.count(",") else ","
+            reader = csv.DictReader(f, delimiter=delim)
+            for r in reader:
+                try:
+                    cls_id = forced_cls if forced_cls is not None else int(float(r.get("class_id", 0)))
+                    if cls_id < 0 or cls_id >= len(CLASS_NAMES):
+                        continue
+                    rows.append({
+                        "cls": cls_id,
+                        "rpm": float(r.get("rpm", 760)),
+                        "load": float(r.get("load", 24)),
+                        "ect": float(r.get("ect", 90)),
+                        "stft1": float(r.get("stft1", 0)),
+                        "ltft1": float(r.get("ltft1", 0)),
+                        "fuel_press": float(r.get("fuel_press", 360)),
+                        "map_kpa": float(r.get("map_kpa", 33)),
+                        "speed": float(r.get("speed", 0)),
+                        "timing": float(r.get("timing", 6.5)),
+                        "iat": float(r.get("iat", 32)),
+                        "maf": float(r.get("maf", 2.7)),
+                        "throttle": float(r.get("throttle", 12.5)),
+                        "misfire": float(r.get("misfire_s06", 0)),
+                    })
+                except (ValueError, TypeError):
+                    continue
+
+        if len(rows) < window_size:
+            print(f"   [CSV] {fname}: пропущен (мало строк: {len(rows)} < {window_size})")
+            continue
+
+        added_windows = 0
+        for i in range(len(rows) - window_size + 1):
+            win = rows[i : i + window_size]
+            cls_id = win[-1]["cls"]
+
+            rpms = [w["rpm"] for w in win]
+            loads = [w["load"] for w in win]
+            maps = [w["map_kpa"] for w in win]
+            thrs = [w["throttle"] for w in win]
+
+            # Восстанавливаем характерные поля Mode $05/$06 для совместимости с 22 входами
+            s06_cat = 1.02 if cls_id in (16, 17) else 0.35
+            s05_b1s1_v = 0.04 if cls_id in (1, 2, 3, 4) else (0.42 if cls_id == 14 else 0.11)
+            s05_b1s1_sw = 290.0 if cls_id == 14 else 70.0
+            s05_b1s2_v = 0.18 if cls_id == 16 else (0.04 if cls_id == 15 else 0.58)
+            s05_b1s2_sw = 460.0 if cls_id == 15 else 170.0
+
+            feat = [
+                float(np.mean(loads)),
+                win[-1]["ect"],
+                win[-1]["stft1"],
+                win[-1]["ltft1"],
+                win[-1]["fuel_press"],
+                float(np.mean(maps)),
+                float(np.mean(rpms)),
+                win[-1]["speed"],
+                win[-1]["timing"],
+                win[-1]["iat"],
+                win[-1]["maf"],
+                float(np.mean(thrs)),
+                float(np.max(rpms) - np.min(rpms)),
+                float(np.max(loads) - np.min(loads)),
+                float(np.max(maps) - np.min(maps)),
+                float(np.max(thrs) - np.min(thrs)),
+                win[-1]["misfire"],
+                s06_cat,
+                s05_b1s1_v,
+                s05_b1s1_sw,
+                s05_b1s2_v,
+                s05_b1s2_sw,
+            ]
+            X_real.append(feat)
+            y_real.append(cls_id)
+            added_windows += 1
+
+        print(f"   [CSV] {fname}: загружено {added_windows} окон (класс: {forced_cls if forced_cls is not None else 'из файла'})")
+
+    if not X_real:
+        return np.empty((0, 22), dtype=np.float32), np.empty((0,), dtype=np.int64)
+
+    X_arr = np.repeat(np.array(X_real, dtype=np.float32), oversample_factor, axis=0)
+    y_arr = np.repeat(np.array(y_real, dtype=np.int64), oversample_factor, axis=0)
+    return X_arr, y_arr
 
 def predict_mlp(X, W1, b1, W2, b2):
     a1 = np.maximum(0.0, X @ W1 + b1)
@@ -439,8 +553,17 @@ inline int Predict(const float rawFeatures[INPUT_DIM], float outProbs[NUM_CLASSE
 
 
 if __name__ == "__main__":
+    base_dir = os.path.dirname(os.path.abspath(__file__))
     print("1. Генерация датасета OBD-II (24 класса, 43 200 примеров)...")
     X, y = generate_synthetic_dataset(samples_per_class=1800)
+
+    logs_dir = os.path.join(base_dir, "logs")
+    print(f"   Проверка реальных логов в {logs_dir}...")
+    X_real, y_real = load_real_csv_logs(logs_dir, window_size=8, oversample_factor=15)
+    if len(X_real) > 0:
+        print(f"   [OK] Добавлено {len(X_real)} обучающих примеров из реальных CSV-логов!")
+        X = np.vstack([X, X_real])
+        y = np.concatenate([y, y_real])
 
     rng = np.random.default_rng(77)
     idx = rng.permutation(len(X))

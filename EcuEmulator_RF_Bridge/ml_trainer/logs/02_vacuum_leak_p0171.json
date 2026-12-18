@@ -1,0 +1,45 @@
+{
+  "format": "ECU_EMULATOR_PROFILE_V2",
+  "meta": {
+    "makeCode": 2,
+    "model": "FocusVac",
+    "uid": "10000002"
+  },
+  "vin": "1FA6P8CF5H5100002",
+  "ecuName": "PCM-1.6L-LEAK",
+  "calId": "BV61-14C204-LEK",
+  "cvn": "7B2E1109",
+  "supportedPids01": "BE3EA813",
+  "supportedPids20": "80000000",
+  "supportedPids40": "40000000",
+  "service01": {
+    "0x04": { "mode": "WAVE", "value": 27, "min": 25, "max": 30, "periodMs": 2200 },
+    "0x05": { "mode": "STATIC", "value": 91, "min": 89, "max": 93, "periodMs": 10000 },
+    "0x06": { "mode": "WAVE", "value": 17.2, "min": 14.5, "max": 20.5, "periodMs": 2800 },
+    "0x07": { "mode": "STATIC", "value": 16.4, "min": 15.0, "max": 18.0, "periodMs": 10000 },
+    "0x0A": { "mode": "STATIC", "value": 360, "min": 350, "max": 370, "periodMs": 5000 },
+    "0x0B": { "mode": "WAVE", "value": 46, "min": 44, "max": 49, "periodMs": 2200 },
+    "0x0C": { "mode": "WAVE", "value": 875, "min": 835, "max": 915, "periodMs": 2200 },
+    "0x0D": { "mode": "STATIC", "value": 0, "min": 0, "max": 0, "periodMs": 5000 },
+    "0x0E": { "mode": "WAVE", "value": 8.5, "min": 7.0, "max": 10.5, "periodMs": 2500 },
+    "0x0F": { "mode": "STATIC", "value": 33, "min": 31, "max": 35, "periodMs": 10000 },
+    "0x10": { "mode": "WAVE", "value": 1.82, "min": 1.70, "max": 1.98, "periodMs": 2200 },
+    "0x11": { "mode": "STATIC", "value": 10.5, "min": 10.0, "max": 11.2, "periodMs": 5000 }
+  },
+  "dtc": {
+    "stored": ["P0171", "P0507"],
+    "pending": ["P0171"],
+    "permanent": []
+  },
+  "service05": [
+    { "tid": 7, "sensor": 1, "value": 0.04, "min": 0.02, "max": 0.25 },
+    { "tid": 5, "sensor": 1, "value": 82.0, "min": 10.0, "max": 140.0 },
+    { "tid": 7, "sensor": 2, "value": 0.56, "min": 0.45, "max": 0.85 },
+    { "tid": 5, "sensor": 2, "value": 180.0, "min": 50.0, "max": 300.0 }
+  ],
+  "service06": [
+    { "mid": 162, "tid": 11, "uasid": 1, "val": 2, "min": 0, "max": 15 },
+    { "mid": 163, "tid": 11, "uasid": 1, "val": 1, "min": 0, "max": 15 },
+    { "mid": 33,  "tid": 1,  "uasid": 1, "val": 410, "min": 0, "max": 1000 }
+  ]
+}
