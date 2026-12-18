@@ -139,19 +139,29 @@ void RunTinyMlInference() {
         if (t > thrMax) thrMax = t;
     }
 
+    const float meanLoad = loadSum / n;
+    const float meanMap  = mapSum / n;
+    const float meanRpm  = rpmSum / n;
+    const float meanThr  = thrSum / n;
+
+    const float totalFuelTrim = diagState.stft1 + diagState.ltft1;
+    const float denom         = (meanRpm * meanMap > 1000.0f) ? (meanRpm * meanMap) : 1000.0f;
+    const float airDensityRat = (diagState.maf * 10000.0f) / denom;
+    const float isIdleFlag    = (diagState.speed < 3.0f && meanThr < 16.0f) ? 1.0f : 0.0f;
+
     float features[TinyDiagModel::INPUT_DIM] = {
-        loadSum / n,
+        meanLoad,
         diagState.ect,
         diagState.stft1,
         diagState.ltft1,
         diagState.fuelPress,
-        mapSum / n,
-        rpmSum / n,
+        meanMap,
+        meanRpm,
         diagState.speed,
         diagState.timing,
         diagState.iat,
         diagState.maf,
-        thrSum / n,
+        meanThr,
         (n > 1) ? (rpmMax - rpmMin) : 12.0f,
         (n > 1) ? (loadMax - loadMin) : 1.0f,
         (n > 1) ? (mapMax - mapMin) : 1.0f,
@@ -161,7 +171,10 @@ void RunTinyMlInference() {
         diagState.s05O2Vmin,
         diagState.s05O2SwTime,
         diagState.s05B1S2Vmin,
-        diagState.s05B1S2SwTime
+        diagState.s05B1S2SwTime,
+        totalFuelTrim,
+        airDensityRat,
+        isIdleFlag
     };
 
     float rawProbs[TinyDiagModel::NUM_CLASSES] = {0.0f};
