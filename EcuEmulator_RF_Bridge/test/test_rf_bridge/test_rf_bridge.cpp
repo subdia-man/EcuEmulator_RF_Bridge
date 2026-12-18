@@ -87,7 +87,8 @@ void test_tinyml_predict_normal_engine(void) {
         24.0f, 90.0f, 0.0f, 0.5f, 360.0f,
         33.0f, 760.0f, 0.0f, 6.5f, 32.0f,
         2.7f, 12.5f, 14.0f, 1.0f, 1.0f,
-        0.2f, 0.0f, 0.35f, 0.11f, 70.0f, 0.58f, 175.0f
+        0.2f, 0.0f, 0.35f, 0.11f, 70.0f, 0.58f, 175.0f,
+        0.5f, (2.7f * 10000.0f) / (760.0f * 33.0f), 1.0f
     };
     float probs[TinyDiagModel::NUM_CLASSES] = {0};
     int cls = TinyDiagModel::Predict(feats, probs);
@@ -104,7 +105,8 @@ void test_tinyml_predict_spark_plug_misfire(void) {
         36.5f, 92.0f, 13.5f, 9.8f, 360.0f,
         46.5f, 740.0f, 0.0f, 9.0f, 34.0f,
         3.4f, 16.0f, 82.0f, 6.2f, 5.5f,
-        0.4f, 38.0f, 0.40f, 0.04f, 75.0f, 0.58f, 175.0f
+        0.4f, 38.0f, 0.40f, 0.04f, 75.0f, 0.58f, 175.0f,
+        23.3f, (3.4f * 10000.0f) / (740.0f * 46.5f), 0.0f
     };
     float probs[TinyDiagModel::NUM_CLASSES] = {0};
     int cls = TinyDiagModel::Predict(feats, probs);

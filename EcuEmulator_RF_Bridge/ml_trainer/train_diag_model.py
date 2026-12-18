@@ -34,6 +34,13 @@ CLASS_NAMES = [
     "Knock Sensor / Timing Retard (Сбой датчика детонации / УОЗ)"
 ]
 
+def compute_derived_features(stft1, ltft1, maf, rpm, map_kpa, speed, throttle):
+    total_ft = stft1 + ltft1
+    denom = max(1000.0, rpm * map_kpa)
+    air_ratio = (maf * 10000.0) / denom
+    is_idle = 1.0 if (speed < 3.0 and throttle < 16.0) else 0.0
+    return total_ft, air_ratio, is_idle
+
 # 22 входных признака:
 # 0:load, 1:ect, 2:stft1, 3:ltft1, 4:fuel_press, 5:map_kpa, 6:rpm, 7:speed,
 # 8:timing, 9:iat, 10:maf, 11:throttle, 12:rpm_rip, 13:load_rip, 14:map_rip,
@@ -209,9 +216,13 @@ def generate_synthetic_dataset(samples_per_class=1800, seed=42):
                 stft1 = rng.normal(15.0, 3.0)
 
             elif cls_id == 19:  # EGR Valve Stuck Closed
-                if not is_idle:
-                    timing = rng.normal(9.0, 2.0)  # Детонация при крейсерской нагрузке -> откат УОЗ
-                    ect = rng.normal(98.0, 3.0)
+                if is_idle:
+                    stft1 = rng.normal(6.5, 1.5)
+                    timing = rng.normal(4.0, 1.0)
+                    ect = rng.normal(95.0, 2.0)
+                else:
+                    timing = rng.normal(9.0, 2.0)   # Детонация при крейсерской загрузке -> откат УОЗ
+                    ect = rng.normal(99.0, 2.5)
                     stft1 = rng.normal(-6.5, 2.0)
 
             elif cls_id == 20:  # Engine Overheat
@@ -232,12 +243,17 @@ def generate_synthetic_dataset(samples_per_class=1800, seed=42):
                 ect = rng.normal(90.0, 2.8)
                 load = rng.normal(load + 5.0, 2.5)
 
+            total_ft, air_ratio, idle_flag = compute_derived_features(
+                stft1, ltft1, maf, rpm, map_kpa, speed, throttle
+            )
+
             features = [
                 load, ect, stft1, ltft1, fuel_press,
                 map_kpa, rpm, speed, timing, iat,
                 maf, throttle, rpm_rip, load_rip, map_rip,
                 thr_rip, s06_misfire, s06_cat_ratio,
-                s05_b1s1_vmin, s05_b1s1_sw, s05_b1s2_vmin, s05_b1s2_sw
+                s05_b1s1_vmin, s05_b1s1_sw, s05_b1s2_vmin, s05_b1s2_sw,
+                total_ft, air_ratio, idle_flag
             ]
             X_list.append(features)
             y_list.append(cls_id)
@@ -247,17 +263,16 @@ def generate_synthetic_dataset(samples_per_class=1800, seed=42):
 def load_real_csv_logs(logs_dir, window_size=8, oversample_factor=15):
     """
     Читает реальные телеметрические логи (ecu_telemetry.csv), скачанные с RF-Bridge,
-    нарезает их на скользящие окна по 8 замеров (как в ESP32-S3) и возвращает (X_real, y_real).
-    Если имя файла начинается с 'XX_' (например, '00_my_car.csv' или '03_leak.csv'),
-    используется класс XX; иначе берётся столбец class_id из CSV.
+    нарезает их на скользящие окна по 8 замеров (как в ESP32-S3) и возвращает (X_real, y_real)
+    размерностью 25 признаков.
     """
     if not os.path.isdir(logs_dir):
         os.makedirs(logs_dir, exist_ok=True)
-        return np.empty((0, 22), dtype=np.float32), np.empty((0,), dtype=np.int64)
+        return np.empty((0, 25), dtype=np.float32), np.empty((0,), dtype=np.int64)
 
     csv_files = sorted(glob.glob(os.path.join(logs_dir, "*.csv")))
     if not csv_files:
-        return np.empty((0, 22), dtype=np.float32), np.empty((0,), dtype=np.int64)
+        return np.empty((0, 25), dtype=np.float32), np.empty((0,), dtype=np.int64)
 
     X_real, y_real = [], []
 
@@ -306,43 +321,58 @@ def load_real_csv_logs(logs_dir, window_size=8, oversample_factor=15):
         added_windows = 0
         for i in range(len(rows) - window_size + 1):
             win = rows[i : i + window_size]
-            cls_id = win[-1]["cls"]
+            last = win[-1]
+            cls_id = last["cls"]
 
             rpms = [w["rpm"] for w in win]
             loads = [w["load"] for w in win]
             maps = [w["map_kpa"] for w in win]
             thrs = [w["throttle"] for w in win]
 
-            # Восстанавливаем характерные поля Mode $05/$06 для совместимости с 22 входами
+            mean_load = float(np.mean(loads))
+            mean_map = float(np.mean(maps))
+            mean_rpm = float(np.mean(rpms))
+            mean_thr = float(np.mean(thrs))
+
+            # Восстанавливаем характерные поля Mode $05/$06 для совместимости с 25 входами
             s06_cat = 1.02 if cls_id in (16, 17) else 0.35
             s05_b1s1_v = 0.04 if cls_id in (1, 2, 3, 4) else (0.42 if cls_id == 14 else 0.11)
             s05_b1s1_sw = 290.0 if cls_id == 14 else 70.0
             s05_b1s2_v = 0.18 if cls_id == 16 else (0.04 if cls_id == 15 else 0.58)
             s05_b1s2_sw = 460.0 if cls_id == 15 else 170.0
 
+            # 3 производных физических признака (строго как в ESP32-S3 RunTinyMlInference)
+            total_ft, air_ratio, idle_flag = compute_derived_features(
+                last["stft1"], last["ltft1"], last["maf"],
+                mean_rpm, mean_map, last["speed"], mean_thr
+            )
+
             feat = [
-                float(np.mean(loads)),
-                win[-1]["ect"],
-                win[-1]["stft1"],
-                win[-1]["ltft1"],
-                win[-1]["fuel_press"],
-                float(np.mean(maps)),
-                float(np.mean(rpms)),
-                win[-1]["speed"],
-                win[-1]["timing"],
-                win[-1]["iat"],
-                win[-1]["maf"],
-                float(np.mean(thrs)),
+                mean_load,
+                last["ect"],
+                last["stft1"],
+                last["ltft1"],
+                last["fuel_press"],
+                mean_map,
+                mean_rpm,
+                last["speed"],
+                last["timing"],
+                last["iat"],
+                last["maf"],
+                mean_thr,
                 float(np.max(rpms) - np.min(rpms)),
                 float(np.max(loads) - np.min(loads)),
                 float(np.max(maps) - np.min(maps)),
                 float(np.max(thrs) - np.min(thrs)),
-                win[-1]["misfire"],
+                last["misfire"],
                 s06_cat,
                 s05_b1s1_v,
                 s05_b1s1_sw,
                 s05_b1s2_v,
                 s05_b1s2_sw,
+                total_ft,
+                air_ratio,
+                idle_flag,
             ]
             X_real.append(feat)
             y_real.append(cls_id)
@@ -351,7 +381,7 @@ def load_real_csv_logs(logs_dir, window_size=8, oversample_factor=15):
         print(f"   [CSV] {fname}: загружено {added_windows} окон (класс: {forced_cls if forced_cls is not None else 'из файла'})")
 
     if not X_real:
-        return np.empty((0, 22), dtype=np.float32), np.empty((0,), dtype=np.int64)
+        return np.empty((0, 25), dtype=np.float32), np.empty((0,), dtype=np.int64)
 
     X_arr = np.repeat(np.array(X_real, dtype=np.float32), oversample_factor, axis=0)
     y_arr = np.repeat(np.array(y_real, dtype=np.int64), oversample_factor, axis=0)
@@ -365,7 +395,7 @@ def predict_mlp(X, W1, b1, W2, b2):
     return exp_l / np.sum(exp_l, axis=1, keepdims=True)
 
 
-def train_mlp(X_train, y_train, X_val, y_val, hidden_dim=64, epochs=220, lr=0.004, batch_size=128):
+def train_mlp(X_train, y_train, X_val, y_val, hidden_dim=64, epochs=220, lr=0.004, batch_size=128, weight_decay=1e-4):
     rng = np.random.default_rng(123)
     in_dim = X_train.shape[1]
     num_classes = len(CLASS_NAMES)
@@ -405,6 +435,14 @@ def train_mlp(X_train, y_train, X_val, y_val, hidden_dim=64, epochs=220, lr=0.00
             da1 = dlogits @ W2.T
             dz1 = da1 * (z1 > 0)
             dW1 = xb.T @ dz1
+            db1 = np.sum(dz1, axis=0)
+
+            dlogits = (probs - yb) / bs
+            dW2 = a1.T @ dlogits + weight_decay * W2
+            db2 = np.sum(dlogits, axis=0)
+            da1 = dlogits @ W2.T
+            dz1 = da1 * (z1 > 0)
+            dW1 = xb.T @ dz1 + weight_decay * W1
             db1 = np.sum(dz1, axis=0)
 
             t += 1

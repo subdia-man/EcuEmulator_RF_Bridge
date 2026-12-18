@@ -111,7 +111,6 @@ char     bgLineBuf[192] = {0};
 int      bgLineLen      = 0;
 
 void RunTinyMlInference() {
-
     int n = (diagState.histCount > 0) ? diagState.histCount : 1;
     float rpmSum = 0, rpmMin = 1e9f, rpmMax = -1e9f;
     float loadSum = 0, loadMin = 1e9f, loadMax = -1e9f;
@@ -140,32 +139,71 @@ void RunTinyMlInference() {
         if (t > thrMax) thrMax = t;
     }
 
+    const float meanLoad = loadSum / n;
+    const float meanMap  = mapSum / n;
+    const float meanRpm  = rpmSum / n;
+    const float meanThr  = thrSum / n;
+
+    const float totalFuelTrim = diagState.stft1 + diagState.ltft1;
+    const float denom         = (meanRpm * meanMap > 1000.0f) ? (meanRpm * meanMap) : 1000.0f;
+    const float airDensityRat = (diagState.maf * 10000.0f) / denom;
+    const float isIdleFlag    = (diagState.speed < 3.0f && meanThr < 16.0f) ? 1.0f : 0.0f;
+
     float features[TinyDiagModel::INPUT_DIM] = {
-      loadSum / n,
-      diagState.ect,
-      diagState.stft1,
-      diagState.ltft1,
-      diagState.fuelPress,
-      mapSum / n,
-      rpmSum / n,
-      diagState.speed,
-      diagState.timing,
-      diagState.iat,
-      diagState.maf,
-      thrSum / n,
-      (n > 1) ? (rpmMax - rpmMin) : 12.0f,
-      (n > 1) ? (loadMax - loadMin) : 1.0f,
-      (n > 1) ? (mapMax - mapMin) : 1.0f,
-      (n > 1) ? (thrMax - thrMin) : 0.2f,
-      diagState.s06MisfireMax,
-      diagState.s06CatRatio,
-      diagState.s05O2Vmin,
-      diagState.s05O2SwTime,
-      diagState.s05B1S2Vmin,
-      diagState.s05B1S2SwTime
+        meanLoad,
+        diagState.ect,
+        diagState.stft1,
+        diagState.ltft1,
+        diagState.fuelPress,
+        meanMap,
+        meanRpm,
+        diagState.speed,
+        diagState.timing,
+        diagState.iat,
+        diagState.maf,
+        meanThr,
+        (n > 1) ? (rpmMax - rpmMin) : 12.0f,
+        (n > 1) ? (loadMax - loadMin) : 1.0f,
+        (n > 1) ? (mapMax - mapMin) : 1.0f,
+        (n > 1) ? (thrMax - thrMin) : 0.2f,
+        diagState.s06MisfireMax,
+        diagState.s06CatRatio,
+        diagState.s05O2Vmin,
+        diagState.s05O2SwTime,
+        diagState.s05B1S2Vmin,
+        diagState.s05B1S2SwTime,
+        totalFuelTrim,
+        airDensityRat,
+        isIdleFlag
     };
 
-    diagState.bestClass = TinyDiagModel::Predict(features, diagState.probs);
+    float rawProbs[TinyDiagModel::NUM_CLASSES] = {0.0f};
+    TinyDiagModel::Predict(features, rawProbs);
+
+    // Записываем свежий вектор вероятностей в кольцевой буфер на 3 шага
+    for (int c = 0; c < TinyDiagModel::NUM_CLASSES; ++c) {
+        diagState.probHist[diagState.probHistIdx][c] = rawProbs[c];
+    }
+    diagState.probHistIdx = (diagState.probHistIdx + 1) % 3;
+    if (diagState.probHistCount < 3) {
+        diagState.probHistCount++;
+    }
+
+    // Усредняем вероятности по накопленным кадрам (1..3) и выбираем лидирующий класс
+    int best = 0;
+    const float invCount = 1.0f / static_cast<float>(diagState.probHistCount);
+    for (int c = 0; c < TinyDiagModel::NUM_CLASSES; ++c) {
+        float sum = 0.0f;
+        for (int k = 0; k < diagState.probHistCount; ++k) {
+            sum += diagState.probHist[k][c];
+        }
+        diagState.probs[c] = sum * invCount;
+        if (diagState.probs[c] > diagState.probs[best]) {
+            best = c;
+        }
+    }
+
+    diagState.bestClass = best;
     diagState.lastUpdateMs = millis();
     diagState.hasLink = true;
 }
@@ -299,6 +337,12 @@ void handleApiCmd() {
         0x06
     };
     Serial1.write(pkt, sizeof(pkt));
+    // Сбрасываем буфер сглаживания вероятностей и скользящее окно PID при смене профиля или вбросе/сбросе DTC
+    if (cmd == 0x01 || cmd == 0x02 || cmd == 0x03) {
+        diagState.probHistIdx   = 0;
+        diagState.probHistCount = 0;
+        diagState.histCount     = 0;
+    }
     delay(15);
     while (Serial1.available()) Serial1.read();
 

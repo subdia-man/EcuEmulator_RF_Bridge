@@ -41,6 +41,9 @@ struct DiagTelemetry {
 
     int      bestClass = 0;
     float    probs[TinyDiagModel::NUM_CLASSES] = {1.0f};
+    float    probHist[3][TinyDiagModel::NUM_CLASSES] = {{0.0f}};
+    int      probHistIdx   = 0;
+    int      probHistCount = 0;
     uint32_t lastUpdateMs = 0;
     bool     hasLink = false;
 };
