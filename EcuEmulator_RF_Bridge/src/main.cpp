@@ -218,10 +218,12 @@ class ElmBleServerCallbacks : public NimBLEServerCallbacks {
         negotiatedMtu = 23;
     }
     void onDisconnect(NimBLEServer* s, NimBLEConnInfo&, int) override {
-        bleConnected = false;
-        negotiatedMtu = 23;
-        s->getAdvertising()->start();
+    bleConnected = false;
+    negotiatedMtu = 23;
+    Serial1.print("ATPC\r");
+    s->getAdvertising()->start();
     }
+
     void onMTUChange(uint16_t MTU, NimBLEConnInfo&) override {
         negotiatedMtu = MTU;
     }
@@ -822,18 +824,20 @@ void loop() {
           }
       }
   } else {
-    // Ускоренный опрос стенда STM32 на 115200 бод (интервал 15 мс, таймаут 80 мс)
-    if (!externalBusy && !bgPollActive && (millis() - lastPollMs >= 15)) {
-        lastPollMs = millis();
-        bgPollActive = true;
-        bgLineLen = 0;
-        currentRoute = ActiveRoute::Elm327;
-        Serial1.print(POLL_COMMANDS[pollStep]);
-    }
-    if (bgPollActive && (millis() - lastPollMs >= 80)) {
-        bgPollActive = false;
-        pollStep = (pollStep + 1) % POLL_CMD_COUNT;
-    }
+    // Оптимальный интервал опроса стенда STM32 на 115200 бод (35 мс)
+        if (!externalBusy && !bgPollActive && (millis() - lastPollMs >= 35)) {
+            lastPollMs = millis();
+            bgPollActive = true;
+            bgLineLen = 0;
+            currentRoute = ActiveRoute::Elm327;
+            while (Serial1.available()) Serial1.read(); // Чистим возможный мусор перед новым запросом
+            Serial1.print('~');
+            Serial1.print(POLL_COMMANDS[pollStep]);
+        }
+        if (bgPollActive && (millis() - lastPollMs >= 150)) {
+            bgPollActive = false;
+            pollStep = (pollStep + 1) % POLL_CMD_COUNT;
+        }
   }
 
     // 4. Приём байтов от STM32 (Serial1)
