@@ -27,7 +27,7 @@ constexpr uint16_t TCP_PORT_ELM327 = 35000;         // Стандартный Wi
 
 constexpr int STM32_RX_PIN  = 47;                   // Подключить к PB6 (USART1_TX STM32)
 constexpr int STM32_TX_PIN  = 48;                   // Подключить к PB7 (USART1_RX STM32)
-constexpr uint32_t STM32_BAUD = 115200;
+constexpr uint32_t STM32_BAUD = 57600;
 
 // ============================================================================
 // 2. ПИНЫ ПЕРИФЕРИИ HELTEC WIFI LORA 32 V3 (HTIT-WB32LAF)
