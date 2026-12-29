@@ -13,6 +13,9 @@
 #include "model_data.h"
 #include "web_ui.h"
 #include "elm_parser.h"
+#include "uart_guard.h"
+
+UartTxGuard txGuard;
 // ============================================================================
 // 1. НАСТРОЙКИ WI-FI И UART ДЛЯ СВЯЗИ С STM32
 // ============================================================================
@@ -271,9 +274,12 @@ class ElmBleWriteCallbacks : public NimBLECharacteristicCallbacks {
     void onWrite(NimBLECharacteristic* pChar, NimBLEConnInfo&) override {
         std::string rxVal = pChar->getValue();
         if (!rxVal.empty()) {
-            bgPollActive = false;
-            currentRoute = ActiveRoute::Elm327;
-            Serial1.write(reinterpret_cast<const uint8_t*>(rxVal.data()), rxVal.size());
+            // Кладём в потокобезопасный кольцевой буфер с проверкой антиспама
+            txGuard.enqueue(
+                TxSource::ElmBle,
+                reinterpret_cast<const uint8_t*>(rxVal.data()),
+                rxVal.size()
+            );
         }
     }
 };
@@ -310,6 +316,14 @@ void handleApiCmd() {
         webServer.send(400, "application/json", "{\"ok\":false,\"msg\":\"Missing cmd\"}");
         return;
     }
+
+    // Антиспам для HTTP-пульта (не чаще 6 команд в секунду)
+    const uint8_t probe = 0x01;
+    if (!txGuard.enqueue(TxSource::WebApi, &probe, 1)) {
+        webServer.send(429, "application/json", "{\"ok\":false,\"msg\":\"Too Many Requests (AntiSpam)\"}");
+        return;
+    }
+    txGuard.clear(); // Сбрасываем очередь перед синхронной сервисной транзакцией
 
     uint8_t cmd = static_cast<uint8_t>(strtoul(webServer.arg("cmd").c_str(), nullptr, 0));
     uint16_t arg = webServer.hasArg("arg")
@@ -452,6 +466,14 @@ int ReadSerial1Exact(uint8_t* dst, int targetLen, uint32_t timeoutMs) {
 }
 
 void handleApiSlots() {
+    static uint32_t lastSlotsReqMs = 0;
+    if (millis() - lastSlotsReqMs < 350) {
+        webServer.send(429, "application/json", "{\"ok\":false,\"msg\":\"Rate limited\",\"slots\":[]}");
+        return;
+    }
+    lastSlotsReqMs = millis();
+    txGuard.clear();
+
     // 1. Приостанавливаем фоновый опросник PID и вычищаем хвосты из буфера UART
     bgPollActive = false;
     delay(15);
@@ -771,6 +793,7 @@ void initTinyMlStorage() {
 void setup() {
     Serial.begin(115200);
     Serial1.begin(STM32_BAUD, SERIAL_8N1, STM32_RX_PIN, STM32_TX_PIN);
+    txGuard.begin();
 
     pinMode(VEXT_CTRL_PIN, OUTPUT);
     digitalWrite(VEXT_CTRL_PIN, LOW);
@@ -801,7 +824,7 @@ void loop() {
     bool externalBusy = (studioClient && studioClient.connected()) ||
                         (elmClient && elmClient.connected()) ||
                         bleConnected;
-    // 1. Клиент ECU Emulator Studio (TCP :8888 -> Serial1)
+    // 1. Клиент ECU Emulator Studio (TCP :8888 -> кольцевой буфер)
     if (studioServer.hasClient()) {
         if (studioClient && studioClient.connected()) studioClient.stop();
         studioClient = studioServer.available();
@@ -811,13 +834,11 @@ void loop() {
         uint8_t buf[128];
         int len = studioClient.read(buf, sizeof(buf));
         if (len > 0) {
-            bgPollActive = false;
-            currentRoute = ActiveRoute::Studio;
-            Serial1.write(buf, len);
+            txGuard.enqueue(TxSource::StudioTcp, buf, len);
         }
     }
 
-    // 2. Клиент Wi-Fi ELM327 (TCP :35000 -> Serial1)
+    // 2. Клиент Wi-Fi ELM327 (TCP :35000 -> кольцевой буфер с антиспамом)
     if (elmServer.hasClient()) {
         if (elmClient && elmClient.connected()) elmClient.stop();
         elmClient = elmServer.available();
@@ -827,10 +848,20 @@ void loop() {
         uint8_t buf[128];
         int len = elmClient.read(buf, sizeof(buf));
         if (len > 0) {
-            bgPollActive = false;
-            currentRoute = ActiveRoute::Elm327;
-            Serial1.write(buf, len);
+            txGuard.enqueue(TxSource::ElmWifi, buf, len);
         }
+    }
+
+    // 2.1. ЕДИНЫЙ ДИСПЕТЧЕР ОТПРАВКИ ИЗ КОЛЬЦЕВОГО БУФЕРА В STM32 (Serial1)
+    TxFrame outFrame;
+    while (Serial1.availableForWrite() >= 64 && txGuard.pop(outFrame)) {
+        bgPollActive = false;
+        if (outFrame.source == TxSource::StudioTcp) {
+            currentRoute = ActiveRoute::Studio;
+        } else if (outFrame.source == TxSource::ElmBle || outFrame.source == TxSource::ElmWifi) {
+            currentRoute = ActiveRoute::Elm327;
+        }
+        Serial1.write(outFrame.data, outFrame.len);
     }
 
   // 3. Опросник OBD-II (либо реальный ELM327 BLE в авто, либо STM32 на стенде)
@@ -942,11 +973,12 @@ void loop() {
         if (pktLen > 0 && pktLen <= sizeof(loraBuf)) {
             int state = radio.readData(loraBuf, pktLen);
             if (state == RADIOLIB_ERR_NONE) {
-                loraRxCount++;
-                char hexTag[12];
-                snprintf(hexTag, sizeof(hexTag), "%02X:%02X", loraBuf[1], loraBuf[2]);
-                lastLoraCmd = hexTag;
-                Serial1.write(loraBuf, pktLen);
+                if (txGuard.enqueue(TxSource::LoRaRf, loraBuf, pktLen)) {
+                    loraRxCount++;
+                    char hexTag[12];
+                    snprintf(hexTag, sizeof(hexTag), "%02X:%02X", loraBuf[1], loraBuf[2]);
+                    lastLoraCmd = hexTag;
+                }
             }
         }
         radio.startReceive();
@@ -967,5 +999,3 @@ void loop() {
         flushTelemetryLogToFlash();
     }
 }
-
-
