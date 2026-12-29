@@ -227,6 +227,8 @@ void handleApiDiag() {
     json += "\"vin\":\"" + String(diagState.vinStr) + "\",";
     json += "\"dtcs\":\"" + String(diagState.dtcListStr) + "\",";
     json += "\"modelSrc\":\"" + String(TinyDiagModel::loadedFromLittleFs ? "LittleFS (OTA)" : "Built-in Flash") + "\",";
+    json += "\"spamDrop\":" + String(txGuard.droppedSpamCount()) + ",";
+    json += "\"uartOverflow\":" + String(txGuard.droppedOverflowCount()) + ",";
     json += "\"probs\":[";
     for (int i = 0; i < TinyDiagModel::NUM_CLASSES; ++i) {
         if (i > 0) json += ",";
@@ -302,12 +304,17 @@ void updateOledDisplay() {
              bleConnected ? 'Y' : '-');
     u8g2.drawStr(0, 40, clientLine);
 
-    char loraLine[32];
-    snprintf(loraLine, sizeof(loraLine), "LoRa:%s #%lu %s",
-             loraReady ? "OK" : "ERR",
-             (unsigned long)loraRxCount,
-             lastLoraCmd.c_str());
-    u8g2.drawStr(0, 56, loraLine);
+    uint32_t totalDropped = txGuard.droppedSpamCount() + txGuard.droppedOverflowCount();
+    char bottomLine[32];
+    if (totalDropped > 0) {
+        snprintf(bottomLine, sizeof(bottomLine), "SHIELD:OK DROP:%lu", (unsigned long)totalDropped);
+    } else {
+        snprintf(bottomLine, sizeof(bottomLine), "LoRa:%s #%lu %s",
+                 loraReady ? "OK" : "ERR",
+                 (unsigned long)loraRxCount,
+                 lastLoraCmd.c_str());
+    }
+    u8g2.drawStr(0, 56, bottomLine);
     u8g2.sendBuffer();
 }
 
@@ -948,6 +955,14 @@ void loop() {
             } else if (currentRoute == ActiveRoute::Studio && studioClient && studioClient.connected()) {
                 studioClient.write(rxBuf, rxLen);
             } else {
+                // Проверяем, не сработал ли антиспам на стороне STM32F401
+                if (rxLen >= 4 && (memmem(rxBuf, rxLen, "BUSY", 4) != nullptr ||
+                                   memmem(rxBuf, rxLen, "BUFFER FULL", 11) != nullptr)) {
+                    // Увеличиваем счётчик срабатываний защиты (или логируем в Serial)
+                    Serial.println("[SHIELD] STM32 UART Rate Limit triggered (BUSY)");
+                }
+                // ======================
+
                 if (elmClient && elmClient.connected()) {
                     elmClient.write(rxBuf, rxLen);
                 }
